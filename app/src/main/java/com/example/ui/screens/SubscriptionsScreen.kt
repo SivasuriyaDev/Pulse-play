@@ -1,0 +1,439 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Subscriptions
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.ChannelInfo
+import com.example.model.SubFilter
+import com.example.model.VideoItem
+import com.example.ui.components.ChannelAvatar
+
+@Composable
+fun SubscriptionsScreen(
+    subscribedChannels: List<ChannelInfo>,
+    selectedChannelId: String?,
+    selectedFilter: SubFilter,
+    feedVideos: List<VideoItem>,
+    onSelectChannelFilter: (String?) -> Unit,
+    onSelectSubFilter: (SubFilter) -> Unit,
+    onToggleSubscribeChannel: (ChannelInfo, Boolean) -> Unit,
+    onSubscribeByInput: (String) -> Unit,
+    onOpenChannelPage: (ChannelInfo) -> Unit,
+    onBrowseHome: () -> Unit,
+    onPlayVideo: (VideoItem) -> Unit,
+    onToggleLike: (VideoItem) -> Unit,
+    onToggleSave: (VideoItem) -> Unit,
+    onAddToPlaylist: (VideoItem) -> Unit,
+    onDismissVideo: (VideoItem) -> Unit,
+    onAddToQueue: (VideoItem) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    var showAddChannelDialog by remember { mutableStateOf(false) }
+    var channelInput by remember { mutableStateOf("") }
+
+    val selectedChannel = subscribedChannels.firstOrNull { it.channelId == selectedChannelId }
+    val nowMillis = System.currentTimeMillis()
+    val filteredVideos = feedVideos.filter { video ->
+        when (selectedFilter) {
+            SubFilter.ALL -> true
+            SubFilter.TODAY -> (nowMillis - video.publishedAtMillis) <= 48L * 3_600_000L
+            SubFilter.VIDEOS -> !video.isShort
+            SubFilter.SHORTS -> video.isShort
+            SubFilter.UNWATCHED -> !video.isWatched
+        }
+    }
+
+    if (subscribedChannels.isEmpty()) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(32.dp)
+                .testTag("subscriptions_empty"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Subscriptions,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Your local subscriptions",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Subscribe on any video or add a YouTube @handle — updates stay on your device with zero sign-in.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = { showAddChannelDialog = true },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.onBackground,
+                        contentColor = MaterialTheme.colorScheme.background,
+                    ),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add channel")
+                }
+                OutlinedButton(
+                    onClick = onBrowseHome,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Text("Browse YouTube")
+                }
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .testTag("subscriptions_list"),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Horizontal subscribed channels strip + Add + All
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showAddChannelDialog = true }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = "Add channel",
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = "Add",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        items(subscribedChannels, key = { it.channelId }) { channel ->
+                            val isSelected = selectedChannelId == channel.channelId
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectChannelFilter(channel.channelId) }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .border(
+                                                width = if (isSelected) 2.dp else 0.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.secondary
+                                                else Color.Transparent,
+                                                shape = CircleShape,
+                                            )
+                                            .padding(2.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        ChannelAvatar(
+                                            initials = channel.initials,
+                                            accentHex = channel.accentHex,
+                                            size = 50.dp,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.background)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.secondary),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = channel.title.substringBefore(" "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "All",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectChannelFilter(null) }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                    )
+                }
+            }
+
+            // Selected channel banner with direct link to their live YouTube channel page + Unsubscribe
+            if (selectedChannel != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChannelAvatar(
+                                initials = selectedChannel.initials,
+                                accentHex = selectedChannel.accentHex,
+                                size = 40.dp,
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = selectedChannel.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = selectedChannel.handle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            TextButton(onClick = { onOpenChannelPage(selectedChannel) }) {
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Channel")
+                            }
+                            TextButton(
+                                onClick = {
+                                    onSelectChannelFilter(null)
+                                    onToggleSubscribeChannel(selectedChannel, true)
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Unsubscribe",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Authentic YouTube Subscriptions sub-filter pills
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(SubFilter.entries, key = { it.name }) { filter ->
+                        val selected = filter == selectedFilter
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.onBackground
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectSubFilter(filter) },
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.background
+                                    else MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredVideos.isNotEmpty()) {
+                items(filteredVideos, key = { it.videoId }) { video ->
+                    YouTubeStyleVideoCard(
+                        video = video,
+                        onPlay = { onPlayVideo(video) },
+                        onToggleLike = { onToggleLike(video) },
+                        onToggleSave = { onToggleSave(video) },
+                        onAddToPlaylist = { onAddToPlaylist(video) },
+                        onAddToQueue = { onAddToQueue(video) },
+                        onDismiss = { onDismissVideo(video) },
+                    )
+                }
+            } else {
+                item {
+                    Text(
+                        text = "No matching uploads yet. Tap a channel avatar -> Channel to browse live uploads.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddChannelDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showAddChannelDialog = false
+                channelInput = ""
+            },
+            title = { Text("Add YouTube channel") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter a YouTube @handle or channel link to follow locally without signing in.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = channelInput,
+                        onValueChange = { channelInput = it },
+                        placeholder = { Text("@mkbhd or youtube.com/@...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (channelInput.isNotBlank()) {
+                            onSubscribeByInput(channelInput.trim())
+                            channelInput = ""
+                            showAddChannelDialog = false
+                        }
+                    },
+                    enabled = channelInput.isNotBlank(),
+                ) {
+                    Text("Subscribe")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showAddChannelDialog = false
+                        channelInput = ""
+                    },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}

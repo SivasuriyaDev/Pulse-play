@@ -1,0 +1,117 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PulsePlayDao {
+    // Cached videos
+    @Query("SELECT * FROM cached_videos ORDER BY publishedAtMillis DESC")
+    fun observeCachedVideos(): Flow<List<CachedVideoEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedVideos(videos: List<CachedVideoEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedVideo(video: CachedVideoEntity)
+
+    @Query("SELECT * FROM cached_videos WHERE videoId = :videoId LIMIT 1")
+    suspend fun getCachedVideo(videoId: String): CachedVideoEntity?
+
+    // Watch history
+    @Query("SELECT * FROM watch_history ORDER BY watchedAtMillis DESC LIMIT 60")
+    fun observeWatchHistory(): Flow<List<WatchHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWatchHistory(entry: WatchHistoryEntity)
+
+    @Query("DELETE FROM watch_history")
+    suspend fun clearWatchHistory()
+
+    // Liked / Watch Later
+    @Query("SELECT * FROM saved_videos")
+    fun observeSavedVideos(): Flow<List<SavedVideoEntity>>
+
+    @Query("SELECT * FROM saved_videos WHERE videoId = :videoId LIMIT 1")
+    suspend fun getSavedVideo(videoId: String): SavedVideoEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedVideo(entity: SavedVideoEntity)
+
+    // Subscriptions
+    @Query("SELECT * FROM subscriptions ORDER BY subscribedAtMillis DESC")
+    fun observeSubscriptions(): Flow<List<SubscriptionEntity>>
+
+    @Query("SELECT * FROM subscriptions ORDER BY subscribedAtMillis DESC")
+    suspend fun getSubscriptionsSnapshot(): List<SubscriptionEntity>
+
+    @Query("SELECT COUNT(*) FROM subscriptions")
+    suspend fun getSubscriptionCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSubscription(entity: SubscriptionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSubscriptionsIgnore(entities: List<SubscriptionEntity>)
+
+    @Query("DELETE FROM subscriptions WHERE channelId = :channelId")
+    suspend fun deleteSubscription(channelId: String)
+
+    // Playlists
+    @Query("SELECT * FROM playlists ORDER BY createdAtMillis DESC")
+    fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Query("DELETE FROM playlists WHERE playlistId = :playlistId")
+    suspend fun deletePlaylist(playlistId: Long)
+
+    @Query("SELECT * FROM playlist_videos ORDER BY addedAtMillis DESC")
+    fun observePlaylistRefs(): Flow<List<PlaylistVideoRef>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addVideoToPlaylist(ref: PlaylistVideoRef)
+
+    @Query("DELETE FROM playlist_videos WHERE playlistId = :playlistId AND videoId = :videoId")
+    suspend fun removeVideoFromPlaylist(playlistId: Long, videoId: String)
+
+    // User Interests / Recommendation Engine Tuning
+    @Query("SELECT * FROM user_interests")
+    fun observeInterests(): Flow<List<UserInterestEntity>>
+
+    @Query("SELECT * FROM user_interests WHERE categoryName = :categoryName LIMIT 1")
+    suspend fun getInterest(categoryName: String): UserInterestEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInterest(entity: UserInterestEntity)
+
+    @Query("DELETE FROM user_interests")
+    suspend fun clearInterests()
+
+    // Dismissed videos ("Not interested")
+    @Query("SELECT * FROM dismissed_videos")
+    fun observeDismissed(): Flow<List<DismissedVideoEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDismissed(entity: DismissedVideoEntity)
+
+    @Query("DELETE FROM dismissed_videos")
+    suspend fun clearDismissed()
+
+    // Search history
+    @Query("SELECT * FROM search_history ORDER BY searchedAtMillis DESC LIMIT 12")
+    fun observeSearchHistory(): Flow<List<SearchHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSearchQuery(entity: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history WHERE query = :query")
+    suspend fun deleteSearchQuery(query: String)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearSearchHistory()
+}

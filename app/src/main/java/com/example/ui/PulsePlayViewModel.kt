@@ -1,0 +1,1148 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.FormatUtils
+import com.example.data.VideoRepository
+import com.example.data.local.PreferencesManager
+import com.example.data.local.PulsePlayDatabase
+import com.example.model.AppTab
+import com.example.model.ChannelInfo
+import com.example.model.FeedUiState
+import com.example.model.HomeMode
+import com.example.model.InterestTuning
+import com.example.model.PlaylistInfo
+import com.example.model.SubFilter
+import com.example.model.UserStats
+import com.example.model.VideoCategory
+import com.example.model.VideoItem
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class PulsePlayUiState(
+    val selectedTab: AppTab = AppTab.HOME,
+    val tabBackStack: List<AppTab> = emptyList(),
+    val homeMode: HomeMode = HomeMode.YOUTUBE_WEB,
+    val selectedCategory: VideoCategory = VideoCategory.FOR_YOU,
+    val selectedSubChannelId: String? = null,
+    val selectedSubFilter: SubFilter = SubFilter.ALL,
+    val isRefreshing: Boolean = false,
+    val hasLoadedOnce: Boolean = false,
+    val errorMessage: String? = null,
+    val activeVideoId: String? = null,
+    val activeVideoSnapshot: VideoItem? = null,
+    val isPlayerExpanded: Boolean = false,
+    val isSearchOpen: Boolean = false,
+    val searchQuery: String = "",
+    val isSearching: Boolean = false,
+    val searchSuggestions: List<String> = emptyList(),
+    val searchApiResults: List<VideoItem> = emptyList(),
+    val isFeedTunerOpen: Boolean = false,
+    val isExploreOpen: Boolean = false,
+    val isCreateOpen: Boolean = false,
+    val isNotificationsOpen: Boolean = false,
+    val isSettingsOpen: Boolean = false,
+    val isLinkDialogOpen: Boolean = false,
+    val isCreatePlaylistDialogOpen: Boolean = false,
+    val isIncognito: Boolean = false,
+    val commentsVideo: VideoItem? = null,
+    val playlistPickerVideo: VideoItem? = null,
+    val selectedPlaylistId: Long? = null,
+    val selectedLibrarySection: LibrarySection? = null,
+    val isDarkTheme: Boolean = true,
+    val autoplayEnabled: Boolean = true,
+    val adBlockerEnabled: Boolean = true,
+    val totalBlockedCount: Int = 0,
+    val backgroundPlayEnabled: Boolean = true,
+    val autoPipEnabled: Boolean = true,
+    val smartAutoQueueEnabled: Boolean = true,
+    val audioOnlyMode: Boolean = false,
+    val isScreenLocked: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val loopVideoEnabled: Boolean = false,
+    val seekTrigger: Int = 0,
+    val seekDeltaSeconds: Int = 0,
+    val playPauseTrigger: Int = 0,
+    val isPlaybackPaused: Boolean = false,
+    val sleepTimerMinutes: Int? = null,
+    val sleepTimerTriggerCount: Int = 0,
+    val queueVideos: List<VideoItem> = emptyList(),
+    val hasGlobalApiKey: Boolean = false,
+    val youtubeTargetUrl: String? = null,
+    val shortsTargetUrl: String? = null,
+    val sessionMinutes: Int = 1,
+    val snackbarMessage: String? = null,
+)
+
+enum class LibrarySection(val title: String) {
+    HISTORY("Watch history"),
+    LIKED("Liked videos"),
+    WATCH_LATER("Watch later"),
+}
+
+data class DerivedFeedData(
+    val allVideos: List<VideoItem> = emptyList(),
+    val homeFeed: FeedUiState = FeedUiState.Loading,
+    val shortsFeed: List<VideoItem> = emptyList(),
+    val subscriptionsFeed: List<VideoItem> = emptyList(),
+    val subscribedChannels: List<ChannelInfo> = emptyList(),
+    val subscribedIds: Set<String> = emptySet(),
+    val likedVideos: List<VideoItem> = emptyList(),
+    val watchLaterVideos: List<VideoItem> = emptyList(),
+    val watchHistoryVideos: List<VideoItem> = emptyList(),
+    val playlists: List<PlaylistInfo> = emptyList(),
+    val playlistVideosMap: Map<Long, List<VideoItem>> = emptyMap(),
+    val interestTuning: List<InterestTuning> = emptyList(),
+    val searchHistory: List<String> = emptyList(),
+    val userStats: UserStats = UserStats(),
+    val activeVideo: VideoItem? = null,
+    val upNextVideos: List<VideoItem> = emptyList(),
+)
+
+private data class LocalDbSnapshot(
+    val cached: List<com.example.data.local.CachedVideoEntity>,
+    val saved: List<com.example.data.local.SavedVideoEntity>,
+    val subs: List<com.example.data.local.SubscriptionEntity>,
+    val history: List<com.example.data.local.WatchHistoryEntity>,
+    val interests: List<com.example.data.local.UserInterestEntity>,
+    val dismissed: List<com.example.data.local.DismissedVideoEntity>,
+)
+
+class PulsePlayViewModel(application: Application) : AndroidViewModel(application) {
+    private val database = PulsePlayDatabase.getInstance(application)
+    private val preferences = PreferencesManager(application)
+    private val repository = VideoRepository(database.dao(), preferences)
+
+    private val _uiState = MutableStateFlow(
+        PulsePlayUiState(hasGlobalApiKey = repository.hasGlobalApiKey()),
+    )
+    val uiState: StateFlow<PulsePlayUiState> = _uiState.asStateFlow()
+
+    private var searchJob: Job? = null
+    private var suggestJob: Job? = null
+    private var sleepTimerJob: Job? = null
+
+    private val dbSnapshotFlow = combine(
+        repository.cachedVideosFlow,
+        repository.savedVideosFlow,
+        repository.subscriptionsFlow,
+        repository.watchHistoryFlow,
+        repository.interestsFlow,
+    ) { cached, saved, subs, history, interests ->
+        LocalDbSnapshot(cached, saved, subs, history, interests, emptyList())
+    }.combine(repository.dismissedFlow) { snapshot, dismissed ->
+        snapshot.copy(dismissed = dismissed)
+    }
+
+    val feedData: StateFlow<DerivedFeedData> = combine(
+        dbSnapshotFlow,
+        repository.playlistsFlow,
+        repository.playlistRefsFlow,
+        repository.searchHistoryFlow,
+        combine(_uiState, preferences.feedAdsBlocked) { state, blocked -> state to blocked },
+    ) { db, playlists, playlistRefs, searchHistory, (state, adsBlocked) ->
+        val subscribedIds = db.subs.map { it.channelId }.toSet()
+        val likedIds = db.saved.filter { it.isLiked }.map { it.videoId }.toSet()
+        val savedIds = db.saved.filter { it.isSavedLater }.map { it.videoId }.toSet()
+        val watchedIds = db.history.map { it.videoId }.toSet()
+        val dismissedIds = db.dismissed.map { it.videoId }.toSet()
+        val interestMap = db.interests.associateBy { it.categoryName }
+
+        val tasteTitles = buildList {
+            db.history.take(15).forEach { add(it.title) }
+            db.cached.filter { it.videoId in likedIds }.take(15).forEach { add(it.title) }
+        }
+
+        val allRanked = repository.recommendationEngine.buildRankedFeed(
+            cached = db.cached,
+            categoryFilter = VideoCategory.FOR_YOU,
+            subscribedIds = subscribedIds,
+            likedIds = likedIds,
+            savedIds = savedIds,
+            watchedIds = watchedIds,
+            dismissedIds = dismissedIds,
+            interests = emptyMap(),
+            likedAndWatchedTitles = tasteTitles,
+        )
+
+        val homeRanked = repository.recommendationEngine.buildRankedFeed(
+            cached = db.cached,
+            categoryFilter = state.selectedCategory,
+            subscribedIds = subscribedIds,
+            likedIds = likedIds,
+            savedIds = savedIds,
+            watchedIds = watchedIds,
+            dismissedIds = dismissedIds,
+            interests = interestMap,
+            likedAndWatchedTitles = tasteTitles,
+        )
+
+        val homeFeedState = when {
+            homeRanked.isNotEmpty() -> FeedUiState.Success(homeRanked, isRefreshing = state.isRefreshing)
+            state.isRefreshing || !state.hasLoadedOnce -> FeedUiState.Loading
+            state.errorMessage != null -> FeedUiState.Error(state.errorMessage)
+            else -> FeedUiState.Success(emptyList(), isRefreshing = false)
+        }
+
+        val byId = allRanked.associateBy { it.videoId }
+
+        val shortCandidates = allRanked.filter { it.isShort }
+        val shortsList = if (shortCandidates.size >= 6) {
+            shortCandidates
+        } else {
+            (shortCandidates + allRanked.filter { !it.isShort }).distinctBy { it.videoId }.take(24)
+        }
+
+        val subsFeed = allRanked
+            .filter { video ->
+                video.channelId in subscribedIds &&
+                    (state.selectedSubChannelId == null || video.channelId == state.selectedSubChannelId)
+            }
+            .sortedByDescending { it.publishedAtMillis }
+
+        val historyVideos = db.history.map { h ->
+            byId[h.videoId] ?: VideoItem(
+                videoId = h.videoId,
+                title = h.title,
+                channelId = h.channelId,
+                channelTitle = h.channelTitle,
+                description = "",
+                thumbnailUrl = h.thumbnailUrl,
+                publishedAtMillis = h.watchedAtMillis,
+                publishedLabel = FormatUtils.formatRelativeTime(h.watchedAtMillis),
+                viewCount = h.viewCount,
+                category = runCatching { VideoCategory.valueOf(h.categoryName) }
+                    .getOrDefault(VideoCategory.TRENDING),
+                isLiked = h.videoId in likedIds,
+                isSavedLater = h.videoId in savedIds,
+                isSubscribed = h.channelId in subscribedIds,
+                isWatched = true,
+                accentHex = h.accentHex,
+                channelInitials = h.channelInitials,
+            )
+        }
+
+        val likedVideos = db.saved.filter { it.isLiked }
+            .sortedByDescending { it.updatedAtMillis }
+            .mapNotNull { byId[it.videoId] }
+
+        val watchLaterVideos = db.saved.filter { it.isSavedLater }
+            .sortedByDescending { it.updatedAtMillis }
+            .mapNotNull { byId[it.videoId] }
+
+        val playlistVideosMap = playlistRefs.groupBy { it.playlistId }
+            .mapValues { (_, refs) -> refs.mapNotNull { byId[it.videoId] } }
+
+        val tuning = VideoCategory.entries
+            .filter { it != VideoCategory.FOR_YOU && it != VideoCategory.TRENDING }
+            .map { cat ->
+                val entity = interestMap[cat.name]
+                InterestTuning(
+                    category = cat,
+                    score = entity?.affinityScore ?: 0f,
+                    isMuted = entity?.isMuted ?: false,
+                )
+            }
+
+        val activeVideo = state.activeVideoId?.let { id ->
+            byId[id] ?: state.activeVideoSnapshot?.copy(
+                isLiked = id in likedIds,
+                isSavedLater = id in savedIds,
+                isSubscribed = state.activeVideoSnapshot.channelId in subscribedIds,
+            )
+        }
+
+        val upNext = if (activeVideo != null) {
+            repository.recommendationEngine.buildUpNext(activeVideo, allRanked, limit = 12)
+        } else {
+            emptyList()
+        }
+
+        val subscribedChannelsList = db.subs.map { sub ->
+            ChannelInfo(
+                channelId = sub.channelId,
+                title = sub.channelTitle,
+                handle = sub.handle,
+                category = runCatching { VideoCategory.valueOf(sub.categoryName) }
+                    .getOrDefault(VideoCategory.TRENDING),
+                initials = sub.initials,
+                accentHex = sub.accentHex,
+            )
+        }
+
+        DerivedFeedData(
+            allVideos = allRanked,
+            homeFeed = homeFeedState,
+            shortsFeed = shortsList,
+            subscriptionsFeed = subsFeed,
+            subscribedChannels = subscribedChannelsList,
+            subscribedIds = subscribedIds,
+            likedVideos = likedVideos,
+            watchLaterVideos = watchLaterVideos,
+            watchHistoryVideos = historyVideos,
+            playlists = playlists,
+            playlistVideosMap = playlistVideosMap,
+            interestTuning = tuning,
+            searchHistory = searchHistory.map { it.query },
+            userStats = UserStats(
+                videosWatched = db.history.size,
+                likedCount = likedVideos.size,
+                savedCount = watchLaterVideos.size,
+                subscriptionCount = subscribedIds.size,
+                feedAdsBlocked = adsBlocked,
+            ),
+            activeVideo = activeVideo,
+            upNextVideos = upNext,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = DerivedFeedData(),
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.preferences.darkTheme.collect { dark ->
+                _uiState.update { it.copy(isDarkTheme = dark) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.autoplayEnabled.collect { auto ->
+                _uiState.update { it.copy(autoplayEnabled = auto) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.adBlockerEnabled.collect { enabled ->
+                com.example.ui.components.YouTubeWebSupport.adBlockerEnabled = enabled
+                _uiState.update { it.copy(adBlockerEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.backgroundPlayEnabled.collect { enabled ->
+                _uiState.update { it.copy(backgroundPlayEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.autoPipEnabled.collect { enabled ->
+                _uiState.update { it.copy(autoPipEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.smartAutoQueueEnabled.collect { enabled ->
+                _uiState.update { it.copy(smartAutoQueueEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.playbackSpeed.collect { speed ->
+                _uiState.update { it.copy(playbackSpeed = speed) }
+            }
+        }
+        viewModelScope.launch {
+            com.example.media.PlaybackControlBus.commands.collect { action ->
+                when (action) {
+                    com.example.media.MediaControlAction.TOGGLE_PLAY_PAUSE -> togglePlayPause()
+                    com.example.media.MediaControlAction.NEXT -> playNextFromQueue()
+                    com.example.media.MediaControlAction.STOP -> closePlayer()
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                repository.preferences.feedAdsBlocked,
+                com.example.ui.components.YouTubeWebSupport.sessionBlockedFlow,
+            ) { feedBlocked, sessionBlocked -> feedBlocked + sessionBlocked }
+                .collect { total ->
+                    _uiState.update { it.copy(totalBlockedCount = total) }
+                }
+        }
+        viewModelScope.launch {
+            repository.ensureDefaultSubscriptions()
+            refreshFeeds()
+        }
+        // Session watch-time tracker for YouTube "Time watched"
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000L)
+                _uiState.update { it.copy(sessionMinutes = it.sessionMinutes + 1) }
+            }
+        }
+    }
+
+    fun refreshFeeds() {
+        if (_uiState.value.isRefreshing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            val count = repository.refreshLiveFeeds()
+            _uiState.update {
+                it.copy(
+                    isRefreshing = false,
+                    hasLoadedOnce = true,
+                    errorMessage = if (count == 0 && feedData.value.allVideos.isEmpty()) {
+                        "Could not refresh feeds. Check your connection and tap Retry."
+                    } else {
+                        null
+                    },
+                    snackbarMessage = if (count == 0 && feedData.value.allVideos.isNotEmpty()) {
+                        "Offline mode: showing cached videos"
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        _uiState.update { state ->
+            val nextStack = when {
+                tab == state.selectedTab -> state.tabBackStack
+                tab == AppTab.HOME -> emptyList()
+                else -> (state.tabBackStack.filterNot { it == tab } + state.selectedTab)
+                    .distinct()
+                    .takeLast(6)
+            }
+            state.copy(
+                selectedTab = tab,
+                tabBackStack = nextStack,
+                selectedLibrarySection = null,
+                selectedPlaylistId = null,
+            )
+        }
+    }
+
+    fun navigateBackInApp(): Boolean {
+        val state = _uiState.value
+        if (state.selectedTab == AppTab.SUBS && state.selectedSubChannelId != null) {
+            selectSubChannel(null)
+            return true
+        }
+        if (state.selectedTab == AppTab.HOME && state.selectedCategory != VideoCategory.FOR_YOU) {
+            selectCategory(VideoCategory.FOR_YOU)
+            return true
+        }
+        if (state.selectedTab != AppTab.HOME) {
+            val previousTab = state.tabBackStack.lastOrNull() ?: AppTab.HOME
+            _uiState.update {
+                it.copy(
+                    selectedTab = previousTab,
+                    tabBackStack = if (previousTab == AppTab.HOME) emptyList() else it.tabBackStack.dropLast(1),
+                    selectedLibrarySection = null,
+                    selectedPlaylistId = null,
+                )
+            }
+            return true
+        }
+        return false
+    }
+
+    fun setHomeMode(mode: HomeMode) {
+        _uiState.update { it.copy(selectedTab = AppTab.HOME, homeMode = mode) }
+    }
+
+    fun selectCategory(category: VideoCategory) {
+        _uiState.update {
+            it.copy(
+                selectedCategory = category,
+                homeMode = HomeMode.YOUTUBE_WEB,
+                youtubeTargetUrl = com.example.ui.components.YouTubeWebSupport.topicUrlFor(category),
+            )
+        }
+    }
+
+    fun selectSubChannel(channelId: String?) {
+        _uiState.update {
+            it.copy(selectedSubChannelId = if (it.selectedSubChannelId == channelId) null else channelId)
+        }
+    }
+
+    fun selectSubFilter(filter: SubFilter) {
+        _uiState.update { it.copy(selectedSubFilter = filter) }
+    }
+
+    fun openVideo(video: VideoItem) {
+        _uiState.update {
+            it.copy(
+                activeVideoId = video.videoId,
+                activeVideoSnapshot = video,
+                isPlayerExpanded = true,
+                isSearchOpen = false,
+                isPlaybackPaused = false,
+                isScreenLocked = false,
+            )
+        }
+        if (!_uiState.value.isIncognito) {
+            viewModelScope.launch {
+                repository.recordWatch(video)
+            }
+        }
+    }
+
+    fun openVideoById(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return
+        val existing = feedData.value.allVideos.firstOrNull { it.videoId == cleanId }
+        val initial = existing ?: VideoItem(
+            videoId = cleanId,
+            title = "Loading video…",
+            channelId = "yt_$cleanId",
+            channelTitle = "YouTube",
+            description = "",
+            thumbnailUrl = "https://i.ytimg.com/vi/$cleanId/hqdefault.jpg",
+            publishedAtMillis = System.currentTimeMillis(),
+            publishedLabel = "Live",
+            viewCount = 0L,
+            category = VideoCategory.TRENDING,
+            accentHex = 0xFFFF0000L,
+            channelInitials = "YT",
+        )
+        _uiState.update {
+            it.copy(
+                activeVideoId = cleanId,
+                activeVideoSnapshot = initial,
+                isPlayerExpanded = true,
+                isSearchOpen = false,
+                isPlaybackPaused = false,
+                isScreenLocked = false,
+            )
+        }
+        resolveAndRecordVideoId(cleanId, existing)
+    }
+
+    fun switchActiveWatchVideoId(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank() || cleanId == _uiState.value.activeVideoId) return
+        val existing = feedData.value.allVideos.firstOrNull { it.videoId == cleanId }
+        val initial = existing ?: VideoItem(
+            videoId = cleanId,
+            title = "YouTube Video",
+            channelId = "yt_$cleanId",
+            channelTitle = "YouTube",
+            description = "",
+            thumbnailUrl = "https://i.ytimg.com/vi/$cleanId/hqdefault.jpg",
+            publishedAtMillis = System.currentTimeMillis(),
+            publishedLabel = "Live",
+            viewCount = 0L,
+            category = VideoCategory.TRENDING,
+            accentHex = 0xFFFF0000L,
+            channelInitials = "YT",
+        )
+        _uiState.update {
+            it.copy(
+                activeVideoId = cleanId,
+                activeVideoSnapshot = initial,
+                isPlaybackPaused = false,
+            )
+        }
+        resolveAndRecordVideoId(cleanId, existing)
+    }
+
+    private fun resolveAndRecordVideoId(cleanId: String, existing: VideoItem?) {
+        viewModelScope.launch {
+            val resolved = existing ?: repository.importVideoByUrl("https://www.youtube.com/watch?v=$cleanId")
+            if (resolved != null) {
+                if (_uiState.value.activeVideoId == cleanId) {
+                    _uiState.update { it.copy(activeVideoSnapshot = resolved) }
+                }
+                if (!_uiState.value.isIncognito) {
+                    repository.recordWatch(resolved)
+                }
+            }
+        }
+    }
+
+    fun openShortById(shortId: String?) {
+        val url = if (!shortId.isNullOrBlank()) {
+            "https://m.youtube.com/shorts/$shortId"
+        } else {
+            com.example.ui.components.YouTubeWebSupport.YOUTUBE_SHORTS_HOME
+        }
+        _uiState.update {
+            it.copy(
+                selectedTab = AppTab.SHORTS,
+                isPlayerExpanded = false,
+                isSearchOpen = false,
+                shortsTargetUrl = url,
+            )
+        }
+    }
+
+    fun consumeShortsTargetUrl() {
+        _uiState.update { it.copy(shortsTargetUrl = null) }
+    }
+
+    fun saveShortById(shortId: String) {
+        viewModelScope.launch {
+            val item = repository.importVideoByUrl("https://www.youtube.com/shorts/$shortId") ?: return@launch
+            repository.toggleSaveLater(item)
+            showSnackbar("Saved Short to Watch later")
+        }
+    }
+
+    fun subscribeChannelByInput(rawInput: String) {
+        viewModelScope.launch {
+            showSnackbar("Finding channel…")
+            val entity = repository.subscribeChannelByInput(rawInput)
+            if (entity != null) {
+                showSnackbar("Subscribed to ${entity.channelTitle}")
+            } else {
+                showSnackbar("Couldn't find YouTube channel")
+            }
+        }
+    }
+
+    fun openChannelOnYouTube(channel: ChannelInfo) {
+        val url = if (channel.channelId.startsWith("UC")) {
+            "https://m.youtube.com/channel/${channel.channelId}"
+        } else {
+            "https://m.youtube.com/${channel.handle}"
+        }
+        openOriginalYouTube(url)
+    }
+
+    fun minimizePlayer() {
+        _uiState.update { it.copy(isPlayerExpanded = false) }
+    }
+
+    fun expandPlayer() {
+        if (_uiState.value.activeVideoId != null) {
+            _uiState.update { it.copy(isPlayerExpanded = true) }
+        }
+    }
+
+    fun closePlayer() {
+        _uiState.update {
+            it.copy(
+                activeVideoId = null,
+                activeVideoSnapshot = null,
+                isPlayerExpanded = false,
+                isPlaybackPaused = false,
+                isScreenLocked = false,
+                audioOnlyMode = false,
+                loopVideoEnabled = false,
+            )
+        }
+    }
+
+    fun openComments(video: VideoItem) {
+        _uiState.update { it.copy(commentsVideo = video) }
+    }
+
+    fun closeComments() {
+        _uiState.update { it.copy(commentsVideo = null) }
+    }
+
+    fun toggleLike(video: VideoItem) {
+        viewModelScope.launch {
+            repository.toggleLike(video)
+            showSnackbar(if (video.isLiked) "Removed from Liked" else "Added to Liked videos")
+        }
+    }
+
+    fun toggleSaveLater(video: VideoItem) {
+        viewModelScope.launch {
+            repository.toggleSaveLater(video)
+            showSnackbar(if (video.isSavedLater) "Removed from Watch later" else "Saved to Watch later")
+        }
+    }
+
+    fun toggleSubscribe(video: VideoItem) {
+        viewModelScope.launch {
+            repository.toggleSubscribe(
+                channelId = video.channelId,
+                channelTitle = video.channelTitle,
+                category = video.category,
+                initials = video.channelInitials,
+                accentHex = video.accentHex,
+                currentlySubscribed = video.isSubscribed,
+            )
+            showSnackbar(
+                if (video.isSubscribed) "Unsubscribed from ${video.channelTitle}"
+                else "Subscribed to ${video.channelTitle}",
+            )
+        }
+    }
+
+    fun toggleSubscribeChannel(channel: ChannelInfo, currentlySubscribed: Boolean) {
+        viewModelScope.launch {
+            repository.subscribeChannelInfo(channel, currentlySubscribed)
+            showSnackbar(
+                if (currentlySubscribed) "Unsubscribed from ${channel.title}"
+                else "Subscribed to ${channel.title}",
+            )
+        }
+    }
+
+    fun dismissVideo(video: VideoItem) {
+        viewModelScope.launch {
+            repository.dismissVideo(video)
+            showSnackbar("Video hidden from Home feed")
+        }
+    }
+
+    // Search & Direct Link / Web routing
+    fun openSearch() {
+        _uiState.update { it.copy(isSearchOpen = true) }
+    }
+
+    fun closeSearch() {
+        searchJob?.cancel()
+        suggestJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isSearchOpen = false,
+                searchQuery = "",
+                isSearching = false,
+                searchSuggestions = emptyList(),
+                searchApiResults = emptyList(),
+            )
+        }
+    }
+
+    fun openOriginalYouTube(url: String? = null) {
+        _uiState.update {
+            it.copy(
+                selectedTab = AppTab.HOME,
+                homeMode = HomeMode.YOUTUBE_WEB,
+                isSearchOpen = false,
+                isPlayerExpanded = false,
+                youtubeTargetUrl = url ?: "https://m.youtube.com/",
+            )
+        }
+    }
+
+    fun consumeYouTubeTargetUrl() {
+        _uiState.update { it.copy(youtubeTargetUrl = null) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+        searchJob?.cancel()
+        suggestJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length >= 2 && FormatUtils.extractYouTubeVideoId(query) == null) {
+            suggestJob = viewModelScope.launch {
+                delay(160L)
+                val suggestions = repository.fetchSearchSuggestions(trimmed)
+                if (_uiState.value.searchQuery.trim() == trimmed) {
+                    _uiState.update { it.copy(searchSuggestions = suggestions) }
+                }
+            }
+            searchJob = viewModelScope.launch {
+                delay(380L)
+                _uiState.update { it.copy(isSearching = true) }
+                val apiEntities = repository.searchGlobalApi(trimmed)
+                val mapped = apiEntities.map { e ->
+                    VideoItem(
+                        videoId = e.videoId,
+                        title = e.title,
+                        channelId = e.channelId,
+                        channelTitle = e.channelTitle,
+                        description = e.description,
+                        thumbnailUrl = e.thumbnailUrl,
+                        publishedAtMillis = e.publishedAtMillis,
+                        publishedLabel = FormatUtils.formatRelativeTime(e.publishedAtMillis),
+                        viewCount = e.viewCount,
+                        category = runCatching { VideoCategory.valueOf(e.categoryName) }
+                            .getOrDefault(VideoCategory.TRENDING),
+                        isShort = e.isShort,
+                        durationLabel = e.durationLabel,
+                        recommendationReason = "Live YouTube",
+                        accentHex = e.accentHex,
+                        channelInitials = e.channelInitials,
+                    )
+                }
+                _uiState.update { it.copy(isSearching = false, searchApiResults = mapped) }
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isSearching = false,
+                    searchSuggestions = emptyList(),
+                    searchApiResults = emptyList(),
+                )
+            }
+        }
+    }
+
+    fun submitSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        if (FormatUtils.extractYouTubeVideoId(trimmed) != null) {
+            importAndPlayLink(trimmed)
+            return
+        }
+        viewModelScope.launch {
+            if (!_uiState.value.isIncognito) {
+                repository.saveSearchQuery(trimmed)
+            }
+            _uiState.update { it.copy(isSearching = true) }
+            val apiEntities = repository.searchGlobalApi(trimmed)
+            val mapped = apiEntities.map { e ->
+                VideoItem(
+                    videoId = e.videoId,
+                    title = e.title,
+                    channelId = e.channelId,
+                    channelTitle = e.channelTitle,
+                    description = e.description,
+                    thumbnailUrl = e.thumbnailUrl,
+                    publishedAtMillis = e.publishedAtMillis,
+                    publishedLabel = FormatUtils.formatRelativeTime(e.publishedAtMillis),
+                    viewCount = e.viewCount,
+                    category = runCatching { VideoCategory.valueOf(e.categoryName) }
+                        .getOrDefault(VideoCategory.TRENDING),
+                    isShort = e.isShort,
+                    durationLabel = e.durationLabel,
+                    recommendationReason = "Live YouTube",
+                    accentHex = e.accentHex,
+                    channelInitials = e.channelInitials,
+                )
+            }
+            _uiState.update { it.copy(isSearching = false, searchApiResults = mapped) }
+        }
+    }
+
+    fun deleteSearchHistoryItem(query: String) {
+        viewModelScope.launch { repository.deleteSearchQuery(query) }
+    }
+
+    fun setLinkDialogOpen(open: Boolean) {
+        _uiState.update { it.copy(isLinkDialogOpen = open) }
+    }
+
+    fun setCreatePlaylistDialogOpen(open: Boolean) {
+        _uiState.update { it.copy(isCreatePlaylistDialogOpen = open) }
+    }
+
+    fun setExploreOpen(open: Boolean) {
+        _uiState.update { it.copy(isExploreOpen = open) }
+    }
+
+    fun setCreateOpen(open: Boolean) {
+        _uiState.update { it.copy(isCreateOpen = open) }
+    }
+
+    fun setNotificationsOpen(open: Boolean) {
+        _uiState.update { it.copy(isNotificationsOpen = open) }
+    }
+
+    fun setSettingsOpen(open: Boolean) {
+        _uiState.update { it.copy(isSettingsOpen = open) }
+    }
+
+    fun toggleIncognito() {
+        val next = !_uiState.value.isIncognito
+        _uiState.update { it.copy(isIncognito = next) }
+        showSnackbar(if (next) "Incognito on • History paused" else "Incognito turned off")
+    }
+
+    fun importAndPlayLink(rawUrl: String) {
+        if (FormatUtils.extractYouTubeVideoId(rawUrl) == null) {
+            showSnackbar("Paste a valid YouTube URL or 11-character video ID.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearching = true, isLinkDialogOpen = false) }
+            val imported = repository.importVideoByUrl(rawUrl)
+            _uiState.update { it.copy(isSearching = false) }
+            if (imported != null) {
+                openVideo(imported)
+            } else {
+                showSnackbar("Could not load that YouTube video.")
+            }
+        }
+    }
+
+    // Feed Tuner & Preferences
+    fun setFeedTunerOpen(open: Boolean) {
+        _uiState.update { it.copy(isFeedTunerOpen = open) }
+    }
+
+    fun boostCategory(category: VideoCategory) {
+        viewModelScope.launch { repository.adjustInterest(category, 2.5f) }
+    }
+
+    fun toggleMuteCategory(category: VideoCategory) {
+        viewModelScope.launch { repository.toggleMuteCategory(category) }
+    }
+
+    fun resetRecommendations() {
+        viewModelScope.launch {
+            repository.resetRecommendations()
+            showSnackbar("Recommendation engine reset")
+        }
+    }
+
+    fun toggleDarkTheme() {
+        viewModelScope.launch {
+            repository.preferences.setDarkTheme(!_uiState.value.isDarkTheme)
+        }
+    }
+
+    fun toggleAutoplay() {
+        viewModelScope.launch {
+            repository.preferences.setAutoplayEnabled(!_uiState.value.autoplayEnabled)
+        }
+    }
+
+    fun toggleAdBlocker() {
+        val next = !_uiState.value.adBlockerEnabled
+        com.example.ui.components.YouTubeWebSupport.adBlockerEnabled = next
+        viewModelScope.launch {
+            repository.preferences.setAdBlockerEnabled(next)
+            showSnackbar(
+                if (next) "Ad & tracker blocker enabled"
+                else "Ad & tracker blocker paused",
+            )
+        }
+    }
+
+    fun toggleBackgroundPlay() {
+        val next = !_uiState.value.backgroundPlayEnabled
+        viewModelScope.launch {
+            repository.preferences.setBackgroundPlayEnabled(next)
+            showSnackbar(if (next) "Background Play enabled" else "Background Play paused")
+        }
+    }
+
+    fun toggleAutoPip() {
+        val next = !_uiState.value.autoPipEnabled
+        viewModelScope.launch {
+            repository.preferences.setAutoPipEnabled(next)
+            showSnackbar(if (next) "Auto Picture-in-Picture enabled" else "Auto Picture-in-Picture off")
+        }
+    }
+
+    fun toggleSmartAutoQueue() {
+        val next = !_uiState.value.smartAutoQueueEnabled
+        viewModelScope.launch {
+            repository.preferences.setSmartAutoQueueEnabled(next)
+            if (next) syncSmartQueue(showToast = false)
+            showSnackbar(if (next) "Smart Auto-Queue enabled" else "Smart Auto-Queue off")
+        }
+    }
+
+    fun toggleAudioOnlyMode() {
+        val next = !_uiState.value.audioOnlyMode
+        _uiState.update { it.copy(audioOnlyMode = next) }
+        showSnackbar(if (next) "Audio-only mode on" else "Video view restored")
+    }
+
+    fun toggleScreenLock() {
+        val next = !_uiState.value.isScreenLocked
+        _uiState.update { it.copy(isScreenLocked = next) }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 4.0f)
+        viewModelScope.launch {
+            repository.preferences.setPlaybackSpeed(clamped)
+            showSnackbar("Speed set to ${if (clamped % 1f == 0f) clamped.toInt() else clamped}x")
+        }
+    }
+
+    fun toggleLoopVideo() {
+        val next = !_uiState.value.loopVideoEnabled
+        _uiState.update { it.copy(loopVideoEnabled = next) }
+        showSnackbar(if (next) "Looping video" else "Loop turned off")
+    }
+
+    fun jumpSeconds(deltaSeconds: Int) {
+        _uiState.update {
+            it.copy(
+                seekTrigger = it.seekTrigger + 1,
+                seekDeltaSeconds = deltaSeconds,
+            )
+        }
+    }
+
+    fun togglePlayPause() {
+        _uiState.update {
+            it.copy(
+                playPauseTrigger = it.playPauseTrigger + 1,
+                isPlaybackPaused = !it.isPlaybackPaused,
+            )
+        }
+    }
+
+    fun onVideoPlaybackEnded() {
+        if (!_uiState.value.loopVideoEnabled && _uiState.value.queueVideos.isNotEmpty()) {
+            playNextFromQueue()
+        }
+    }
+
+    fun clearCookiesAndCache() {
+        com.example.ui.components.YouTubeWebSupport.clearAllCookiesAndCache(getApplication())
+        showSnackbar("All tracking cookies & cache cleared")
+    }
+
+    // Account-free Local Video Queue & Smart Auto-Queue ("Play next")
+    fun addToQueue(video: VideoItem) {
+        _uiState.update { state ->
+            if (state.queueVideos.any { it.videoId == video.videoId }) {
+                state.copy(snackbarMessage = "Already in queue")
+            } else {
+                state.copy(
+                    queueVideos = state.queueVideos + video,
+                    snackbarMessage = "Added to Play next queue",
+                )
+            }
+        }
+    }
+
+    fun syncSmartQueue(showToast: Boolean = true) {
+        val candidates = (feedData.value.subscriptionsFeed + feedData.value.watchLaterVideos)
+            .filter { !it.isWatched && it.videoId != _uiState.value.activeVideoId }
+            .distinctBy { it.videoId }
+            .take(8)
+        if (candidates.isEmpty()) {
+            if (showToast) showSnackbar("Subscribe or save videos to fill Smart Queue")
+            return
+        }
+        _uiState.update { state ->
+            val merged = (state.queueVideos + candidates).distinctBy { it.videoId }
+            state.copy(
+                queueVideos = merged,
+                snackbarMessage = if (showToast) "Smart Queue updated (${merged.size} videos)" else state.snackbarMessage,
+            )
+        }
+    }
+
+    fun shuffleQueue() {
+        _uiState.update { state ->
+            state.copy(
+                queueVideos = state.queueVideos.shuffled(),
+                snackbarMessage = "Queue shuffled",
+            )
+        }
+    }
+
+    fun playQueueItem(video: VideoItem) {
+        _uiState.update { state ->
+            state.copy(queueVideos = state.queueVideos.filterNot { it.videoId == video.videoId })
+        }
+        openVideo(video)
+    }
+
+    fun removeFromQueue(videoId: String) {
+        _uiState.update { state ->
+            state.copy(queueVideos = state.queueVideos.filterNot { it.videoId == videoId })
+        }
+    }
+
+    fun clearQueue() {
+        _uiState.update { it.copy(queueVideos = emptyList(), snackbarMessage = "Queue cleared") }
+    }
+
+    fun playNextFromQueue() {
+        val next = _uiState.value.queueVideos.firstOrNull() ?: return
+        _uiState.update { it.copy(queueVideos = it.queueVideos.drop(1), isPlaybackPaused = false) }
+        openVideo(next)
+    }
+
+    // Account-free Sleep Timer (auto-pauses playback after selected duration)
+    fun setSleepTimer(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            _uiState.update { it.copy(sleepTimerMinutes = null) }
+            showSnackbar("Sleep timer turned off")
+            return
+        }
+        _uiState.update { it.copy(sleepTimerMinutes = minutes) }
+        showSnackbar("Sleep timer set for $minutes min")
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = minutes
+            while (remaining > 0) {
+                delay(60_000L)
+                remaining -= 1
+                _uiState.update { it.copy(sleepTimerMinutes = if (remaining > 0) remaining else null) }
+            }
+            _uiState.update {
+                it.copy(
+                    sleepTimerMinutes = null,
+                    sleepTimerTriggerCount = it.sleepTimerTriggerCount + 1,
+                    snackbarMessage = "Sleep timer paused playback",
+                )
+            }
+        }
+    }
+
+    // Playlists & Library
+    fun openPlaylistPicker(video: VideoItem) {
+        _uiState.update { it.copy(playlistPickerVideo = video) }
+    }
+
+    fun closePlaylistPicker() {
+        _uiState.update { it.copy(playlistPickerVideo = null) }
+    }
+
+    fun createPlaylist(name: String, attachVideo: VideoItem? = null) {
+        viewModelScope.launch {
+            val id = repository.createPlaylist(name, attachVideo?.videoId)
+            if (id > 0L) {
+                showSnackbar("Created playlist \"$name\"")
+            }
+            _uiState.update { it.copy(playlistPickerVideo = null) }
+        }
+    }
+
+    fun addVideoToPlaylist(playlistId: Long, video: VideoItem) {
+        viewModelScope.launch {
+            repository.addVideoToPlaylist(playlistId, video.videoId)
+            _uiState.update { it.copy(playlistPickerVideo = null) }
+            showSnackbar("Added to playlist")
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            _uiState.update { it.copy(selectedPlaylistId = null) }
+            showSnackbar("Playlist deleted")
+        }
+    }
+
+    fun openPlaylistDetail(playlistId: Long?) {
+        _uiState.update { it.copy(selectedPlaylistId = playlistId, selectedLibrarySection = null) }
+    }
+
+    fun openLibrarySection(section: LibrarySection?) {
+        _uiState.update { it.copy(selectedLibrarySection = section, selectedPlaylistId = null) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            repository.clearWatchHistory()
+            showSnackbar("Watch history cleared")
+        }
+    }
+
+    fun showSnackbar(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
+    fun consumeSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun getFilteredSearchResults(allVideos: List<VideoItem>): List<VideoItem> {
+        val q = _uiState.value.searchQuery.trim().lowercase()
+        val api = _uiState.value.searchApiResults
+        if (q.isEmpty()) return emptyList()
+        val localMatches = allVideos.filter {
+            it.title.lowercase().contains(q) ||
+                it.channelTitle.lowercase().contains(q) ||
+                it.category.label.lowercase().contains(q) ||
+                it.description.lowercase().contains(q)
+        }
+        return (api + localMatches).distinctBy { it.videoId }
+    }
+}

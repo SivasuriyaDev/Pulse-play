@@ -1,0 +1,6 @@
+{
+  "name": "PulsePlay",
+  "description": "Ad-free video streaming client with real YouTube channel feeds, privacy-enhanced playback, and a smart personalized recommendation engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
