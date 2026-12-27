@@ -432,116 +432,9 @@ object YouTubeWebSupport {
         }
         val pipCss = if (compactPipMode) {
             """
-            html, body, ytm-app, ytm-watch, ytm-page-manager, #page-manager, .page-container {
-              margin: 0 !important;
-              padding: 0 !important;
-              background: #000000 !important;
+            html, body {
               overflow: hidden !important;
-              width: 100% !important;
-              height: 100% !important;
-              max-width: 100% !important;
-              max-height: 100% !important;
-              transform: none !important;
-              contain: none !important;
-              clip-path: none !important;
-            }
-            ytm-single-column-watch-next-results-renderer,
-            ytm-watch-next-secondary-results-renderer,
-            ytm-slim-video-metadata-section-renderer,
-            ytm-comments-entry-point-header-renderer,
-            ytm-item-section-renderer,
-            ytm-engagement-panel-section-list-renderer,
-            #watch-below-the-player,
-            .watch-below-the-player,
-            .player-placeholder,
-            .ytm-player-placeholder {
-              display: none !important;
-              height: 0 !important;
-              opacity: 0 !important;
-              pointer-events: none !important;
-            }
-            html #player-container-id,
-            html #player-container-id:not(:fullscreen) {
-              position: fixed !important;
-              inset: 0 !important;
-              top: 0 !important;
-              left: 0 !important;
-              right: 0 !important;
-              bottom: 0 !important;
-              width: 100vw !important;
-              height: 100vh !important;
-              max-width: 100vw !important;
-              max-height: 100vh !important;
-              min-height: 0 !important;
-              margin: 0 !important;
-              padding: 0 !important;
-              z-index: 9999 !important;
               background: #000000 !important;
-              visibility: visible !important;
-              opacity: 1 !important;
-              transform: none !important;
-              contain: none !important;
-              clip-path: none !important;
-              overflow: hidden !important;
-            }
-            html .player-container,
-            html #player-container-id .player-container,
-            html #player-container-id:not(:fullscreen) #player,
-            html #player-container-id:not(:fullscreen) .player-size,
-            html #player-container-id:not(:fullscreen) ytm-player,
-            html #player-container-id:not(:fullscreen) #movie_player,
-            html #player-container-id:not(:fullscreen) .html5-video-player,
-            .player-container,
-            #player,
-            .player-size,
-            ytm-player,
-            #movie_player,
-            .html5-video-player,
-            .html5-video-container {
-              display: block !important;
-              position: static !important;
-              top: 0 !important;
-              left: 0 !important;
-              right: 0 !important;
-              bottom: 0 !important;
-              width: 100% !important;
-              height: 100% !important;
-              max-width: 100% !important;
-              max-height: 100% !important;
-              min-height: 0 !important;
-              padding: 0 !important;
-              margin: 0 !important;
-              background: transparent !important;
-              visibility: visible !important;
-              opacity: 1 !important;
-              transform: none !important;
-              contain: none !important;
-              clip-path: none !important;
-              overflow: visible !important;
-            }
-            html video.html5-main-video,
-            html #player-container-id:not(:fullscreen) video.html5-main-video,
-            video.html5-main-video,
-            video {
-              display: block !important;
-              position: fixed !important;
-              inset: 0 !important;
-              top: 0 !important;
-              left: 0 !important;
-              right: 0 !important;
-              bottom: 0 !important;
-              width: 100vw !important;
-              height: 100vh !important;
-              max-width: 100vw !important;
-              max-height: 100vh !important;
-              margin: 0 !important;
-              padding: 0 !important;
-              transform: none !important;
-              object-fit: contain !important;
-              visibility: visible !important;
-              opacity: 1 !important;
-              background: #000000 !important;
-              z-index: 2147483640 !important;
             }
             #player-control-overlay,
             #player-control-container,
@@ -556,9 +449,15 @@ object YouTubeWebSupport {
             .ytp-watermark,
             .ytp-unmute,
             ytm-player-unmute-overlay {
-              display: none !important;
               opacity: 0 !important;
               pointer-events: none !important;
+            }
+            #player-container-id,
+            #player-container-id video,
+            video.html5-main-video,
+            video {
+              visibility: visible !important;
+              opacity: 1 !important;
             }
             """.trimIndent()
         } else {
@@ -1068,7 +967,7 @@ object YouTubeWebSupport {
           }
           window.__pulseBackgroundPlay = $allowBackgroundPlay;
           window.__pulsePipMode = $compactPipMode;
-          ${if (compactPipMode) "var __oldW = document.getElementById('__pulsePlayWatchCss'); if (__oldW) { __oldW.dataset.pulseKey = ''; __oldW.textContent = ''; } try { window.scrollTo(0, 0); } catch(e){}" else ""}
+          ${if (compactPipMode) "try { window.scrollTo(0, 0); } catch(e){}" else ""}
           $adSkipperJs
           applyCss();
           if (!window.__pulseNavHook) {

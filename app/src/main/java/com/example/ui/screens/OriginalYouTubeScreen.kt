@@ -11,13 +11,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color as AndroidColor
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -31,8 +24,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.ImageButton
-import android.widget.ImageView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -169,65 +160,10 @@ fun OriginalYouTubeScreen(
 
     var customView by remember { mutableStateOf<View?>(null) }
     var customVideoChild by remember { mutableStateOf<View?>(null) }
-    var customZoomButton by remember { mutableStateOf<ImageButton?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-
-    fun createZoomIconDrawable(filled: Boolean, density: Float): Drawable = object : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 2.0f * density
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            val cx = b.exactCenterX()
-            val cy = b.exactCenterY()
-            val half = minOf(b.width(), b.height()) * 0.34f
-            val arm = half * 0.56f
-            if (!filled) {
-                // Outward expand brackets (tap to zoom to fill)
-                // Top-left
-                canvas.drawLine(cx - half, cy - half + arm, cx - half, cy - half, paint)
-                canvas.drawLine(cx - half, cy - half, cx - half + arm, cy - half, paint)
-                // Top-right
-                canvas.drawLine(cx + half - arm, cy - half, cx + half, cy - half, paint)
-                canvas.drawLine(cx + half, cy - half, cx + half, cy - half + arm, paint)
-                // Bottom-left
-                canvas.drawLine(cx - half, cy + half - arm, cx - half, cy + half, paint)
-                canvas.drawLine(cx - half, cy + half, cx - half + arm, cy + half, paint)
-                // Bottom-right
-                canvas.drawLine(cx + half - arm, cy + half, cx + half, cy + half, paint)
-                canvas.drawLine(cx + half, cy + half, cx + half, cy + half - arm, paint)
-            } else {
-                // Inward fit brackets (tap to switch back to fit)
-                val inner = half * 0.28f
-                // Top-left
-                canvas.drawLine(cx - half, cy - inner, cx - inner, cy - inner, paint)
-                canvas.drawLine(cx - inner, cy - inner, cx - inner, cy - half, paint)
-                // Top-right
-                canvas.drawLine(cx + half, cy - inner, cx + inner, cy - inner, paint)
-                canvas.drawLine(cx + inner, cy - inner, cx + inner, cy - half, paint)
-                // Bottom-left
-                canvas.drawLine(cx - half, cy + inner, cx - inner, cy + inner, paint)
-                canvas.drawLine(cx - inner, cy + inner, cx - inner, cy + half, paint)
-                // Bottom-right
-                canvas.drawLine(cx + half, cy + inner, cx + inner, cy + inner, paint)
-                canvas.drawLine(cx + inner, cy + inner, cx + inner, cy + half, paint)
-            }
-        }
-
-        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-    }
 
     fun applyZoomToFullscreenViews(enabled: Boolean) {
         val videoChild = customVideoChild
-        val btn = customZoomButton
         val wrapper = customView
         if (videoChild != null && wrapper != null) {
             val w = wrapper.width.toFloat()
@@ -239,16 +175,13 @@ fun OriginalYouTubeScreen(
             } else {
                 1.0f
             }
+            videoChild.pivotX = w * 0.5f
+            videoChild.pivotY = h * 0.5f
             videoChild.animate()
                 .scaleX(targetScale)
                 .scaleY(targetScale)
                 .setDuration(180L)
                 .start()
-        }
-        if (btn != null) {
-            val density = btn.resources.displayMetrics.density
-            btn.setImageDrawable(createZoomIconDrawable(enabled, density))
-            btn.contentDescription = if (enabled) "Switch video to fit" else "Zoom video to fill screen"
         }
     }
 
@@ -414,7 +347,6 @@ fun OriginalYouTubeScreen(
         customViewCallback?.onCustomViewHidden()
         customView = null
         customVideoChild = null
-        customZoomButton = null
         customViewCallback = null
         activity?.let { act ->
             act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -461,8 +393,11 @@ fun OriginalYouTubeScreen(
     }
 
     LaunchedEffect(zoomToFit) {
-        webViewRef?.evaluateJavascript(YouTubeWebSupport.buildZoomToFitJs(zoomToFit), null)
-        applyZoomToFullscreenViews(zoomToFit)
+        if (customView != null) {
+            applyZoomToFullscreenViews(zoomToFit)
+        } else {
+            webViewRef?.evaluateJavascript(YouTubeWebSupport.buildZoomToFitJs(zoomToFit), null)
+        }
     }
 
     LaunchedEffect(seekTrigger) {
@@ -505,12 +440,8 @@ fun OriginalYouTubeScreen(
                 if (compactPipMode) {
                     wv.setBackgroundColor(AndroidColor.BLACK)
                     wv.scrollTo(0, 0)
-                    wv.requestLayout()
-                    wv.invalidate()
                 } else {
                     wv.setBackgroundColor(AndroidColor.parseColor("#0F0F0F"))
-                    wv.requestLayout()
-                    wv.invalidate()
                 }
                 wv.evaluateJavascript(cleanupJs, null)
                 if (!isOccluded) {
@@ -529,7 +460,6 @@ fun OriginalYouTubeScreen(
                                 try {
                                   v.style.opacity = '1';
                                   v.style.visibility = 'visible';
-                                  v.style.transform = 'none';
                                   v.__pulsePipResumeCount = 0;
                                   if (v.paused && v.readyState >= 1 && !v.ended) {
                                     if (!window.__pulseDeviceMuted) v.muted = false;
@@ -545,29 +475,24 @@ fun OriginalYouTubeScreen(
                     wv.evaluateJavascript(pipSyncJs, null)
                     if (compactPipMode && shouldResumeInPip) {
                         var keepAliveTicks = 0
-                        while (keepAliveTicks < 10) {
-                            kotlinx.coroutines.delay(if (keepAliveTicks == 0) 280L else 1200L)
+                        while (keepAliveTicks < 8) {
+                            kotlinx.coroutines.delay(if (keepAliveTicks == 0) 280L else 1500L)
                             val activeWv = webViewRef ?: break
                             if (activeWv !== wv || !activeWv.isAttachedToWindow || latestOccluded || !latestCompactPip) break
                             if (keepAliveTicks == 0) {
                                 activeWv.scrollTo(0, 0)
-                                activeWv.requestLayout()
-                                activeWv.invalidate()
+                                activeWv.onResume()
                             }
-                            activeWv.onResume()
                             activeWv.evaluateJavascript(
                                 """
                                 (function(){
                                   try {
                                     window.__pulsePipMode = true;
                                     if ((window.scrollY || 0) !== 0) window.scrollTo(0, 0);
-                                    var oldW = document.getElementById('__pulsePlayWatchCss');
-                                    if (oldW && oldW.textContent !== '') { oldW.dataset.pulseKey = ''; oldW.textContent = ''; }
                                     document.querySelectorAll('video').forEach(function(v){
                                       try {
                                         v.style.opacity = '1';
                                         v.style.visibility = 'visible';
-                                        v.style.transform = 'none';
                                         if (!window.__pulseUserPaused && v.paused && v.readyState >= 1 && !v.ended) {
                                           if (!window.__pulseDeviceMuted) v.muted = false;
                                           var p = v.play();
@@ -865,34 +790,20 @@ fun OriginalYouTubeScreen(
                                         callback?.onCustomViewHidden()
                                         return
                                     }
-                                    val density = ctx.resources.displayMetrics.density
-                                    val minTouchPx = (48f * density).toInt()
-                                    val padHPx = (14f * density).toInt()
-                                    val padVPx = (8f * density).toInt()
-                                    val marginPx = (16f * density).toInt()
-
                                     var localZoomEnabled = latestZoomToFit
                                     val scaleDetector = ScaleGestureDetector(
                                         ctx,
                                         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                                             override fun onScale(detector: ScaleGestureDetector): Boolean {
                                                 val factor = detector.scaleFactor
-                                                if (factor > 1.06f && !localZoomEnabled) {
+                                                if (factor > 1.04f && !localZoomEnabled) {
                                                     localZoomEnabled = true
                                                     applyZoomToFullscreenViews(true)
-                                                    webViewRef?.evaluateJavascript(
-                                                        YouTubeWebSupport.buildZoomToFitJs(true),
-                                                        null,
-                                                    )
                                                     latestOnToggleZoomToFit?.invoke()
                                                     return true
-                                                } else if (factor < 0.94f && localZoomEnabled) {
+                                                } else if (factor < 0.96f && localZoomEnabled) {
                                                     localZoomEnabled = false
                                                     applyZoomToFullscreenViews(false)
-                                                    webViewRef?.evaluateJavascript(
-                                                        YouTubeWebSupport.buildZoomToFitJs(false),
-                                                        null,
-                                                    )
                                                     latestOnToggleZoomToFit?.invoke()
                                                     return true
                                                 }
@@ -902,9 +813,25 @@ fun OriginalYouTubeScreen(
                                     )
 
                                     val wrapper = object : FrameLayout(ctx) {
+                                        private var isPinching = false
+
                                         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-                                            if (ev.pointerCount >= 2) {
+                                            if (ev.pointerCount >= 2 || isPinching) {
+                                                if (!isPinching) {
+                                                    isPinching = true
+                                                    val cancelEvent = MotionEvent.obtain(ev).apply {
+                                                        action = MotionEvent.ACTION_CANCEL
+                                                    }
+                                                    super.dispatchTouchEvent(cancelEvent)
+                                                    cancelEvent.recycle()
+                                                }
                                                 scaleDetector.onTouchEvent(ev)
+                                                if (ev.actionMasked == MotionEvent.ACTION_UP ||
+                                                    ev.actionMasked == MotionEvent.ACTION_CANCEL
+                                                ) {
+                                                    isPinching = false
+                                                }
+                                                return true
                                             }
                                             return super.dispatchTouchEvent(ev)
                                         }
@@ -921,40 +848,8 @@ fun OriginalYouTubeScreen(
                                         ),
                                     )
 
-                                    val zoomBtn = ImageButton(ctx).apply {
-                                        scaleType = ImageView.ScaleType.CENTER_INSIDE
-                                        setImageDrawable(createZoomIconDrawable(localZoomEnabled, density))
-                                        contentDescription = if (localZoomEnabled) "Switch video to fit" else "Zoom video to fill screen"
-                                        val iconPad = (12f * density).toInt()
-                                        setPadding(iconPad, iconPad, iconPad, iconPad)
-                                        background = GradientDrawable().apply {
-                                            shape = GradientDrawable.OVAL
-                                            setColor(AndroidColor.argb(140, 18, 18, 18))
-                                            setStroke((1f * density).toInt().coerceAtLeast(1), AndroidColor.argb(72, 255, 255, 255))
-                                        }
-                                        setOnClickListener {
-                                            localZoomEnabled = !localZoomEnabled
-                                            applyZoomToFullscreenViews(localZoomEnabled)
-                                            webViewRef?.evaluateJavascript(
-                                                YouTubeWebSupport.buildZoomToFitJs(localZoomEnabled),
-                                                null,
-                                            )
-                                            latestOnToggleZoomToFit?.invoke()
-                                        }
-                                    }
-                                    val zoomBtnParams = FrameLayout.LayoutParams(
-                                        minTouchPx,
-                                        minTouchPx,
-                                        Gravity.TOP or Gravity.END,
-                                    ).apply {
-                                        topMargin = marginPx
-                                        marginEnd = marginPx
-                                    }
-                                    wrapper.addView(zoomBtn, zoomBtnParams)
-
                                     customView = wrapper
                                     customVideoChild = view
-                                    customZoomButton = zoomBtn
                                     customViewCallback = callback
                                     val decor = activity?.window?.decorView as? FrameLayout
                                     decor?.addView(
@@ -966,10 +861,6 @@ fun OriginalYouTubeScreen(
                                     )
                                     wrapper.post {
                                         applyZoomToFullscreenViews(localZoomEnabled)
-                                        webViewRef?.evaluateJavascript(
-                                            YouTubeWebSupport.buildZoomToFitJs(localZoomEnabled),
-                                            null,
-                                        )
                                     }
                                     activity?.let { act ->
                                         act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

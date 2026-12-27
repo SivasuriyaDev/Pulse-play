@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -62,7 +64,6 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -73,7 +74,6 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.RepeatOneOn
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -104,13 +104,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -210,6 +215,8 @@ fun PlayerScreen(
     var soundSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
     var zoomToFitEnabled by remember { mutableStateOf(false) }
+    var fullWebWidthPx by remember { mutableIntStateOf(0) }
+    var fullWebHeightPx by remember { mutableIntStateOf(0) }
     var scrollCommentsTrigger by remember { mutableIntStateOf(0) }
     var requestedWatchUrl by remember { mutableStateOf<String?>(null) }
     var loadedWatchVideoId by remember { mutableStateOf(video.videoId) }
@@ -484,26 +491,6 @@ fun PlayerScreen(
                     )
                 }
                 item {
-                    Surface(
-                        onClick = { zoomToFitEnabled = !zoomToFitEnabled },
-                        shape = CircleShape,
-                        color = if (zoomToFitEnabled) Color.White else Color(0xFF272727),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(36.dp)
-                            .testTag("player_zoom_fit_pill"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (zoomToFitEnabled) Icons.Rounded.ZoomOutMap else Icons.Rounded.FitScreen,
-                                contentDescription = if (zoomToFitEnabled) "Fit video" else "Zoom to fill",
-                                tint = if (zoomToFitEnabled) Color.Black else Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-                item {
                     YtWatchPill(
                         icon = Icons.Outlined.Headphones,
                         label = if (backgroundPlayEnabled) "Bg Play On" else "Bg Play Off",
@@ -578,11 +565,54 @@ fun PlayerScreen(
         }
 
         // Main Watch Viewport (Original YouTube Player + Comments + Audio-Only Mode + Touch Lock)
-        Box(
+        BoxWithConstraints(
+            contentAlignment = Alignment.TopStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .clipToBounds(),
         ) {
+            val density = LocalDensity.current
+            val minPlayerHeightPx = with(density) { 180.dp.toPx() }
+            val hasFullViewport = fullWebWidthPx >= 200 && fullWebHeightPx >= 200
+            val pipWebModifier = if (isCompactPip && hasFullViewport) {
+                val playerHeightPx = (fullWebWidthPx * 9f / 16f)
+                    .coerceAtMost(fullWebHeightPx * 0.45f)
+                    .coerceAtLeast(minPlayerHeightPx)
+                val targetW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val targetH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                val scale = minOf(
+                    targetW / fullWebWidthPx.toFloat(),
+                    targetH / playerHeightPx,
+                ).coerceIn(0.1f, 1.5f)
+                val scaledVideoW = fullWebWidthPx * scale
+                val scaledVideoH = playerHeightPx * scale
+                val offsetX = ((targetW - scaledVideoW) * 0.5f).coerceAtLeast(0f)
+                val offsetY = ((targetH - scaledVideoH) * 0.5f).coerceAtLeast(0f)
+                Modifier
+                    .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                    .size(
+                        width = with(density) { fullWebWidthPx.toDp() },
+                        height = with(density) { fullWebHeightPx.toDp() },
+                    )
+                    .graphicsLayer {
+                        translationX = offsetX
+                        translationY = offsetY
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                    }
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { size ->
+                        if (!isCompactPip && isExpanded && size.width >= 200 && size.height >= 200) {
+                            fullWebWidthPx = size.width
+                            fullWebHeightPx = size.height
+                        }
+                    }
+            }
+
             OriginalYouTubeScreen(
                 requestedUrl = requestedWatchUrl,
                 initialUrl = remember(video.videoId) { watchUrlFor(video.videoId, resumeAtSeconds) },
@@ -634,7 +664,7 @@ fun PlayerScreen(
                     onPlaybackProgress(latestLoadedWatchVideoId, pos, dur)
                 },
                 onWebAudioMuteChanged = onWebAudioMuteChanged,
-                modifier = Modifier.fillMaxSize(),
+                modifier = pipWebModifier,
             )
 
             // In-App Floating PiP overlay controls (Play/Pause, Expand, Close)

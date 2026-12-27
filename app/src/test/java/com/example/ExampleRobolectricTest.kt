@@ -103,7 +103,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `compact pip css keeps inner player transparent and video visible`() {
+  fun `compact pip css fades controls without reflowing video geometry`() {
     val pipJs = YouTubeWebSupport.buildCleanupJs(
       hidePivotBar = true,
       hideTopBar = true,
@@ -111,18 +111,16 @@ class ExampleRobolectricTest {
       compactPipMode = true,
       allowBackgroundPlay = true,
     )
-    assertTrue(pipJs.contains(".html5-video-container"))
-    assertTrue(pipJs.contains("object-fit: contain !important;"))
-    assertTrue(pipJs.contains("background: transparent !important;"))
+    assertTrue(pipJs.contains("#player-control-overlay"))
+    assertTrue(pipJs.contains("opacity: 0 !important;"))
+    assertTrue(pipJs.contains("pointer-events: none !important;"))
     assertTrue(pipJs.contains("window.__pulseBackgroundPlay = true;"))
     assertTrue(pipJs.contains("window.__pulsePipMode = true;"))
-    assertTrue(pipJs.contains("html #player-container-id:not(:fullscreen)"))
-    assertTrue(pipJs.contains("width: 100vw !important;"))
-    assertTrue(pipJs.contains("height: 100vh !important;"))
     assertTrue(pipJs.contains("window.scrollTo(0, 0)"))
     assertTrue(pipJs.contains("Document.prototype.hasFocus"))
     assertTrue(pipJs.contains("addEventListener('blur'"))
     assertTrue(pipJs.contains("addEventListener('freeze'"))
+    assertFalse(pipJs.contains("width: 100vw !important;"))
     assertFalse(pipJs.contains("ytm-video-with-context-renderer video"))
 
     val watchJs = YouTubeWebSupport.buildCleanupJs(
