@@ -27,6 +27,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -35,6 +36,13 @@ import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+data class FeedRefreshResult(
+    val totalFetched: Int,
+    val newVideoIds: Set<String>,
+    val refreshSeed: Int,
+)
 
 class VideoRepository(
     private val dao: PulsePlayDao,
@@ -50,6 +58,7 @@ class VideoRepository(
     private val innerTubeClient = YouTubeInnerTubeClient(okHttpClient)
     private val oEmbedClient = YouTubeOEmbedClient(okHttpClient)
     private val suggestClient = YouTubeSuggestClient(okHttpClient)
+    private val refreshCycle = AtomicInteger(0)
 
     private val youTubeApi: YouTubeDataApi by lazy {
         val moshi = Moshi.Builder()
@@ -102,17 +111,28 @@ class VideoRepository(
         // Account-free mode: start with user's genuine local subscriptions (no forced curated channels)
     }
 
-    suspend fun refreshLiveFeeds(): Int = withContext(Dispatchers.IO) {
+    suspend fun refreshLiveFeeds(): FeedRefreshResult = withContext(Dispatchers.IO) {
+        val cycle = refreshCycle.getAndIncrement()
+        val existingIds = dao.getAllCachedVideoIds().toSet()
         coroutineScope {
+            val subscribedEntities = dao.getSubscriptionsSnapshot()
+            val recentHistory = dao.getWatchHistorySnapshot()
+            val cachedSnapshot = dao.getCachedVideosSnapshot()
+            val rankedSubs = recommendationEngine.rankChannelsByWatchAffinity(
+                subscriptions = subscribedEntities,
+                watchHistory = recentHistory,
+                cached = cachedSnapshot,
+            )
+
             val apiDeferred = async {
                 if (hasGlobalApiKey()) fetchPopularFromApi() else emptyList()
             }
             val innerTubeDeferred = async {
-                runCatching { innerTubeClient.fetchHomeAndTrending(regionCode = "IN") }
-                    .getOrDefault(emptyList())
+                runCatching {
+                    innerTubeClient.fetchHomeAndTrending(regionCode = "IN", refreshSeed = cycle)
+                }.getOrDefault(emptyList())
             }
-            val subscribedEntities = dao.getSubscriptionsSnapshot()
-            val ucChannels = subscribedEntities
+            val ucChannels = rankedSubs
                 .filter { it.channelId.startsWith("UC") }
                 .map { sub ->
                     ChannelInfo(
@@ -125,12 +145,12 @@ class VideoRepository(
                         accentHex = sub.accentHex,
                     )
                 }
-            val nonUcSubscribedTitles = subscribedEntities
+            val nonUcSubscribedTitles = rankedSubs
                 .filterNot { it.channelId.startsWith("UC") }
                 .map { it.channelTitle }
                 .filter { it.isNotBlank() && !it.equals("YouTube", ignoreCase = true) }
                 .distinct()
-                .take(4)
+                .take(5)
 
             val rssDeferred = async {
                 if (ucChannels.isEmpty()) {
@@ -140,44 +160,55 @@ class VideoRepository(
                         .getOrDefault(emptyList())
                 }
             }
-            val subSearchDeferred = async {
-                nonUcSubscribedTitles.flatMap { channelTitle ->
+            val subSearchDeferred = nonUcSubscribedTitles.map { channelTitle ->
+                async {
                     runCatching { innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 8) }
                         .getOrDefault(emptyList())
                 }
             }
-            val recentHistory = dao.getWatchHistorySnapshot()
-            val cachedSnapshot = dao.getCachedVideosSnapshot()
-            val historyQueries = recommendationEngine.buildSearchQueriesFromHistory(recentHistory, limit = 4)
+            val historyQueries = recommendationEngine.buildSearchQueriesFromHistory(
+                recentHistory = recentHistory,
+                limit = 4,
+                refreshSeed = cycle,
+            )
             val contentTypeQueries = recommendationEngine.buildContentTypeQueries(
-                subscriptions = subscribedEntities,
+                subscriptions = rankedSubs,
                 cached = cachedSnapshot,
                 limit = 4,
+                refreshSeed = cycle,
             ).filterNot { q -> historyQueries.any { it.equals(q, ignoreCase = true) } }
-            val historySuggestionsDeferred = async {
-                historyQueries.flatMap { query ->
+            val historySuggestionsDeferred = historyQueries.map { query ->
+                async {
                     runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
                         .getOrDefault(emptyList())
                 }
             }
-            val contentTypeDeferred = async {
-                contentTypeQueries.flatMap { query ->
+            val contentTypeDeferred = contentTypeQueries.map { query ->
+                async {
                     runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
                         .getOrDefault(emptyList())
                 }
             }
 
             val collected = rssDeferred.await() +
-                subSearchDeferred.await() +
-                contentTypeDeferred.await() +
-                historySuggestionsDeferred.await() +
+                subSearchDeferred.awaitAll().flatten() +
+                contentTypeDeferred.awaitAll().flatten() +
+                historySuggestionsDeferred.awaitAll().flatten() +
                 apiDeferred.await() +
                 innerTubeDeferred.await()
             val unique = collected.distinctBy { it.videoId }
+            val newIds = unique.asSequence()
+                .map { it.videoId }
+                .filter { it !in existingIds }
+                .toSet()
             if (unique.isNotEmpty()) {
                 dao.upsertCachedVideos(unique)
             }
-            unique.size
+            FeedRefreshResult(
+                totalFetched = unique.size,
+                newVideoIds = newIds,
+                refreshSeed = cycle,
+            )
         }
     }
 

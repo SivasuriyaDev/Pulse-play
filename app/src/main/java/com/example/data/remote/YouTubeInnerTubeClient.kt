@@ -5,6 +5,9 @@ import com.example.data.local.CachedVideoEntity
 import com.example.model.VideoCategory
 import com.example.model.VideoSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -25,19 +28,53 @@ class YouTubeInnerTubeClient(
     private val userAgent =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    suspend fun fetchHomeAndTrending(regionCode: String = "IN"): List<CachedVideoEntity> =
+    suspend fun fetchHomeAndTrending(
+        regionCode: String = "IN",
+        refreshSeed: Int = 0,
+    ): List<CachedVideoEntity> =
         withContext(Dispatchers.IO) {
-            val trending = runCatching { browseFeed("FEtrending", regionCode, VideoCategory.TRENDING) }
-                .getOrDefault(emptyList())
-            val home = runCatching { browseFeed("FEwhat_to_watch", regionCode, VideoCategory.TRENDING) }
-                .getOrDefault(emptyList())
-            val combined = (trending + home).distinctBy { it.videoId }
-            if (combined.isNotEmpty()) return@withContext combined
+            coroutineScope {
+                val trendingDeferred = async {
+                    runCatching { browseFeed("FEtrending", regionCode, VideoCategory.TRENDING, maxResults = 24) }
+                        .getOrDefault(emptyList())
+                }
+                val homeDeferred = async {
+                    runCatching { browseFeed("FEwhat_to_watch", regionCode, VideoCategory.TRENDING, maxResults = 24) }
+                        .getOrDefault(emptyList())
+                }
+                val discoveryPool = listOf(
+                    "latest trending videos today",
+                    "new tamil songs latest hits",
+                    "tech review latest 2026",
+                    "trending comedy clips new",
+                    "gaming highlights new today",
+                    "new movie trailers official",
+                    "science space discoveries latest",
+                    "cooking easy recipes latest",
+                    "travel vlog new places",
+                    "music hits trending now",
+                    "coding android kotlin latest",
+                    "sports highlights latest today",
+                )
+                val start = (refreshSeed.coerceAtLeast(0) * 2) % discoveryPool.size
+                val freshQueries = listOf(
+                    discoveryPool[start],
+                    discoveryPool[(start + 1) % discoveryPool.size],
+                )
+                val freshDeferred = freshQueries.map { q ->
+                    async {
+                        runCatching { search(q, regionCode, maxResults = 10) }.getOrDefault(emptyList())
+                    }
+                }
+                val combined = (freshDeferred.awaitAll().flatten() + trendingDeferred.await() + homeDeferred.await())
+                    .distinctBy { it.videoId }
+                if (combined.isNotEmpty()) return@coroutineScope combined
 
-            // Fallback: try a few universal fresh queries through InnerTube search
-            val queries = listOf("trending music videos", "tamil latest songs", "tech review 2026")
-            queries.flatMap { q -> runCatching { search(q, regionCode, maxResults = 10) }.getOrDefault(emptyList()) }
-                .distinctBy { it.videoId }
+                val fallbackQueries = listOf("trending music videos", "tamil latest songs", "tech review 2026")
+                fallbackQueries.map { q ->
+                    async { runCatching { search(q, regionCode, maxResults = 10) }.getOrDefault(emptyList()) }
+                }.awaitAll().flatten().distinctBy { it.videoId }
+            }
         }
 
     suspend fun search(

@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.FormatUtils
 import com.example.model.VideoItem
@@ -134,12 +136,21 @@ fun SpotlightHeroCard(
     onToggleSave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val metaLine = buildList {
-        add(video.channelTitle)
-        val views = FormatUtils.formatViewCount(video.viewCount)
-        if (views.isNotEmpty()) add(views)
-        add(video.publishedLabel)
-    }.joinToString(" • ")
+    val context = LocalContext.current
+    val metaLine = remember(video.channelTitle, video.viewCount, video.publishedLabel) {
+        buildList {
+            add(video.channelTitle)
+            val views = FormatUtils.formatViewCount(video.viewCount)
+            if (views.isNotEmpty()) add(views)
+            add(video.publishedLabel)
+        }.joinToString(" • ")
+    }
+    val imageRequest = remember(video.thumbnailUrl, context) {
+        ImageRequest.Builder(context)
+            .data(video.thumbnailUrl)
+            .crossfade(160)
+            .build()
+    }
 
     Box(
         modifier = modifier
@@ -152,7 +163,7 @@ fun SpotlightHeroCard(
             .testTag("hero_spotlight_card"),
     ) {
         AsyncImage(
-            model = video.thumbnailUrl,
+            model = imageRequest,
             contentDescription = stringResource(R.string.cd_video_thumbnail),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -284,14 +295,23 @@ fun VideoFeedCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val metaLine = buildList {
-        add(video.channelTitle)
-        val views = FormatUtils.formatViewCount(video.viewCount)
-        if (views.isNotEmpty()) add(views)
-        add(video.publishedLabel)
-    }.joinToString(" • ")
+    val metaLine = remember(video.channelTitle, video.viewCount, video.publishedLabel) {
+        buildList {
+            add(video.channelTitle)
+            val views = FormatUtils.formatViewCount(video.viewCount)
+            if (views.isNotEmpty()) add(views)
+            add(video.publishedLabel)
+        }.joinToString(" • ")
+    }
+    val imageRequest = remember(video.thumbnailUrl, context) {
+        ImageRequest.Builder(context)
+            .data(video.thumbnailUrl)
+            .crossfade(160)
+            .build()
+    }
 
     Column(
         modifier = modifier
@@ -308,7 +328,7 @@ fun VideoFeedCard(
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
         ) {
             AsyncImage(
-                model = video.thumbnailUrl,
+                model = imageRequest,
                 contentDescription = stringResource(R.string.cd_video_thumbnail),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -498,12 +518,21 @@ fun CompactVideoRowCard(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val metaLine = buildList {
-        add(video.channelTitle)
-        val views = FormatUtils.formatViewCount(video.viewCount)
-        if (views.isNotEmpty()) add(views)
-        add(video.publishedLabel)
-    }.joinToString(" • ")
+    val context = LocalContext.current
+    val metaLine = remember(video.channelTitle, video.viewCount, video.publishedLabel) {
+        buildList {
+            add(video.channelTitle)
+            val views = FormatUtils.formatViewCount(video.viewCount)
+            if (views.isNotEmpty()) add(views)
+            add(video.publishedLabel)
+        }.joinToString(" • ")
+    }
+    val imageRequest = remember(video.thumbnailUrl, context) {
+        ImageRequest.Builder(context)
+            .data(video.thumbnailUrl)
+            .crossfade(140)
+            .build()
+    }
 
     Row(
         modifier = modifier
@@ -522,7 +551,7 @@ fun CompactVideoRowCard(
                 .background(MaterialTheme.colorScheme.surfaceContainer),
         ) {
             AsyncImage(
-                model = video.thumbnailUrl,
+                model = imageRequest,
                 contentDescription = stringResource(R.string.cd_video_thumbnail),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

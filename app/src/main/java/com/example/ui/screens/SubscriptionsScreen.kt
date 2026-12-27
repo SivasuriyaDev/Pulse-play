@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,6 +37,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +58,7 @@ import com.example.model.SubFilter
 import com.example.model.VideoItem
 import com.example.ui.components.ChannelAvatar
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionsScreen(
     subscribedChannels: List<ChannelInfo>,
@@ -73,20 +77,24 @@ fun SubscriptionsScreen(
     onAddToPlaylist: (VideoItem) -> Unit,
     onDismissVideo: (VideoItem) -> Unit,
     onAddToQueue: (VideoItem) -> Unit = {},
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showAddChannelDialog by remember { mutableStateOf(false) }
     var channelInput by remember { mutableStateOf("") }
 
-    val selectedChannel = subscribedChannels.firstOrNull { it.channelId == selectedChannelId }
-    val nowMillis = System.currentTimeMillis()
-    val filteredVideos = feedVideos.filter { video ->
+    val selectedChannel = remember(subscribedChannels, selectedChannelId) {
+        subscribedChannels.firstOrNull { it.channelId == selectedChannelId }
+    }
+    val filteredVideos = remember(feedVideos, selectedFilter) {
+        val nowMillis = System.currentTimeMillis()
         when (selectedFilter) {
-            SubFilter.ALL -> true
-            SubFilter.TODAY -> (nowMillis - video.publishedAtMillis) <= 48L * 3_600_000L
-            SubFilter.VIDEOS -> !video.isShort
-            SubFilter.SHORTS -> video.isShort
-            SubFilter.UNWATCHED -> !video.isWatched
+            SubFilter.ALL -> feedVideos
+            SubFilter.TODAY -> feedVideos.filter { (nowMillis - it.publishedAtMillis) <= 48L * 3_600_000L }
+            SubFilter.VIDEOS -> feedVideos.filter { !it.isShort }
+            SubFilter.SHORTS -> feedVideos.filter { it.isShort }
+            SubFilter.UNWATCHED -> feedVideos.filter { !it.isWatched }
         }
     }
 
@@ -153,57 +161,67 @@ fun SubscriptionsScreen(
             }
         }
     } else {
-        LazyColumn(
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
             modifier = modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .testTag("subscriptions_list"),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .background(MaterialTheme.colorScheme.background),
         ) {
-            // Horizontal subscribed channels strip + Add + All
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("subscriptions_list"),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // Horizontal subscribed channels strip (ranked most-watched first) + Add + All
+                item(key = "subs_channel_strip", contentType = "channel_strip") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        item {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .width(62.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showAddChannelDialog = true }
-                                    .padding(vertical = 4.dp),
-                            ) {
-                                Box(
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            item(key = "subs_add_channel", contentType = "add_channel") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
+                                        .width(62.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showAddChannelDialog = true }
+                                        .padding(vertical = 4.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Add,
-                                        contentDescription = "Add channel",
-                                        tint = MaterialTheme.colorScheme.onBackground,
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = "Add channel",
+                                            tint = MaterialTheme.colorScheme.onBackground,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Text(
+                                        text = "Add",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(5.dp))
-                                Text(
-                                    text = "Add",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
                             }
-                        }
-                        items(subscribedChannels, key = { it.channelId }) { channel ->
+                            items(
+                                items = subscribedChannels,
+                                key = { it.channelId },
+                                contentType = { "channel_avatar" },
+                            ) { channel ->
                             val isSelected = selectedChannelId == channel.channelId
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -270,7 +288,7 @@ fun SubscriptionsScreen(
 
             // Selected channel banner with direct link to their live YouTube channel page + Unsubscribe
             if (selectedChannel != null) {
-                item {
+                item(key = "subs_selected_banner", contentType = "channel_banner") {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -329,18 +347,23 @@ fun SubscriptionsScreen(
             }
 
             // Authentic YouTube Subscriptions sub-filter pills
-            item {
+            item(key = "subs_filter_row", contentType = "filter_row") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(SubFilter.entries, key = { it.name }) { filter ->
+                    items(
+                        items = SubFilter.entries,
+                        key = { it.name },
+                        contentType = { "sub_filter_chip" },
+                    ) { filter ->
                         val selected = filter == selectedFilter
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (selected) MaterialTheme.colorScheme.onBackground
                             else MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .height(36.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onSelectSubFilter(filter) },
@@ -363,7 +386,11 @@ fun SubscriptionsScreen(
             }
 
             if (filteredVideos.isNotEmpty()) {
-                items(filteredVideos, key = { it.videoId }) { video ->
+                items(
+                    items = filteredVideos,
+                    key = { it.videoId },
+                    contentType = { "video_card" },
+                ) { video ->
                     YouTubeStyleVideoCard(
                         video = video,
                         onPlay = { onPlayVideo(video) },
@@ -375,7 +402,7 @@ fun SubscriptionsScreen(
                     )
                 }
             } else {
-                item {
+                item(key = "subs_empty_filtered", contentType = "empty_text") {
                     Text(
                         text = "No matching uploads yet. Tap a channel avatar -> Channel to browse live uploads.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -383,6 +410,7 @@ fun SubscriptionsScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
+            }
             }
         }
     }

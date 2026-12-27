@@ -43,6 +43,8 @@ data class PulsePlayUiState(
     val selectedSubFilter: SubFilter = SubFilter.ALL,
     val isRefreshing: Boolean = false,
     val hasLoadedOnce: Boolean = false,
+    val freshVideoIds: Set<String> = emptySet(),
+    val refreshSeed: Int = 0,
     val errorMessage: String? = null,
     val activeVideoId: String? = null,
     val activeVideoSnapshot: VideoItem? = null,
@@ -133,6 +135,8 @@ private data class FeedUiKey(
     val selectedSubChannelId: String?,
     val isRefreshing: Boolean,
     val hasLoadedOnce: Boolean,
+    val freshVideoIds: Set<String>,
+    val refreshSeed: Int,
     val errorMessage: String?,
     val activeVideoId: String?,
     val activeVideoSnapshot: VideoItem?,
@@ -162,6 +166,8 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 selectedSubChannelId = it.selectedSubChannelId,
                 isRefreshing = it.isRefreshing,
                 hasLoadedOnce = it.hasLoadedOnce,
+                freshVideoIds = it.freshVideoIds,
+                refreshSeed = it.refreshSeed,
                 errorMessage = it.errorMessage,
                 activeVideoId = it.activeVideoId,
                 activeVideoSnapshot = it.activeVideoSnapshot,
@@ -202,12 +208,20 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
 
         val subscribedChannelTitles = db.subs.map { it.channelTitle }.toSet()
 
+        val rankedSubs = repository.recommendationEngine.rankChannelsByWatchAffinity(
+            subscriptions = db.subs,
+            watchHistory = db.history,
+            likedIds = likedIds,
+            savedIds = savedIds,
+            cached = db.cached,
+        )
+
         val allRanked = repository.recommendationEngine.buildRankedFeed(
             cached = db.cached,
             categoryFilter = VideoCategory.FOR_YOU,
             subscribedIds = subscribedIds,
             subscribedChannelTitles = subscribedChannelTitles,
-            subscribedChannels = db.subs,
+            subscribedChannels = rankedSubs,
             likedIds = likedIds,
             savedIds = savedIds,
             watchedIds = watchedIds,
@@ -215,6 +229,8 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             interests = emptyMap(),
             likedAndWatchedTitles = tasteTitles,
             recentHistory = db.history,
+            prioritizedNewVideoIds = state.freshVideoIds,
+            refreshSeed = state.refreshSeed,
         )
 
         val homeRanked = repository.recommendationEngine.buildRankedFeed(
@@ -222,7 +238,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             categoryFilter = state.selectedCategory,
             subscribedIds = subscribedIds,
             subscribedChannelTitles = subscribedChannelTitles,
-            subscribedChannels = db.subs,
+            subscribedChannels = rankedSubs,
             likedIds = likedIds,
             savedIds = savedIds,
             watchedIds = watchedIds,
@@ -230,6 +246,8 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             interests = interestMap,
             likedAndWatchedTitles = tasteTitles,
             recentHistory = db.history,
+            prioritizedNewVideoIds = state.freshVideoIds,
+            refreshSeed = state.refreshSeed,
         )
 
         val trendingTopics = repository.recommendationEngine.extractTrendingTopics(
@@ -253,12 +271,21 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             (shortCandidates + allRanked.filter { !it.isShort }).distinctBy { it.videoId }.take(24)
         }
 
-        val subsFeed = allRanked
-            .filter { video ->
-                video.channelId in subscribedIds &&
-                    (state.selectedSubChannelId == null || video.channelId == state.selectedSubChannelId)
-            }
-            .sortedByDescending { it.publishedAtMillis }
+        val rawSubsFeed = allRanked.filter { video ->
+            video.channelId in subscribedIds &&
+                (state.selectedSubChannelId == null || video.channelId == state.selectedSubChannelId)
+        }
+        val subsFeed = if (state.selectedSubChannelId == null) {
+            repository.recommendationEngine.sortSubscriptionsFeed(
+                videos = rawSubsFeed,
+                watchHistory = db.history,
+                likedIds = likedIds,
+                savedIds = savedIds,
+                cached = db.cached,
+            )
+        } else {
+            rawSubsFeed.sortedByDescending { it.publishedAtMillis }
+        }
 
         val historyMap = db.history.associateBy { it.videoId }
 
@@ -335,7 +362,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             emptyList()
         }
 
-        val subscribedChannelsList = db.subs.map { sub ->
+        val subscribedChannelsList = rankedSubs.map { sub ->
             ChannelInfo(
                 channelId = sub.channelId,
                 title = sub.channelTitle,
@@ -466,24 +493,31 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
     }
 
-    fun refreshFeeds() {
+    fun refreshFeeds(isManual: Boolean = false) {
         if (_uiState.value.isRefreshing) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
-            val count = repository.refreshLiveFeeds()
+            val result = repository.refreshLiveFeeds()
+            val newCount = result.newVideoIds.size
             _uiState.update {
                 it.copy(
                     isRefreshing = false,
                     hasLoadedOnce = true,
-                    errorMessage = if (count == 0 && feedData.value.allVideos.isEmpty()) {
+                    freshVideoIds = if (result.newVideoIds.isNotEmpty()) result.newVideoIds else it.freshVideoIds,
+                    refreshSeed = result.refreshSeed,
+                    errorMessage = if (result.totalFetched == 0 && feedData.value.allVideos.isEmpty()) {
                         "Could not refresh feeds. Check your connection and tap Retry."
                     } else {
                         null
                     },
-                    snackbarMessage = if (count == 0 && feedData.value.allVideos.isNotEmpty()) {
-                        "Offline mode: showing cached videos"
-                    } else {
-                        null
+                    snackbarMessage = when {
+                        result.totalFetched == 0 && feedData.value.allVideos.isNotEmpty() ->
+                            "Offline mode: showing cached videos"
+                        isManual && newCount > 0 ->
+                            "Loaded $newCount new videos"
+                        isManual && result.totalFetched > 0 ->
+                            "Feed refreshed"
+                        else -> it.snackbarMessage
                     },
                 )
             }

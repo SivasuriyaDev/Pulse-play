@@ -383,7 +383,7 @@ fun PulsePlayApp(
                                 viewModel.selectTab(AppTab.SUBS)
                             },
                             onSelectCategory = viewModel::selectCategory,
-                            onRefresh = viewModel::refreshFeeds,
+                            onRefresh = { viewModel.refreshFeeds(isManual = true) },
                             onPlayVideo = viewModel::openVideo,
                             onOpenShort = { viewModel.selectTab(AppTab.SHORTS) },
                             onToggleLike = viewModel::toggleLike,
@@ -422,6 +422,8 @@ fun PulsePlayApp(
                             selectedChannelId = uiState.selectedSubChannelId,
                             selectedFilter = uiState.selectedSubFilter,
                             feedVideos = feedData.subscriptionsFeed,
+                            isRefreshing = uiState.isRefreshing,
+                            onRefresh = { viewModel.refreshFeeds(isManual = true) },
                             onSelectChannelFilter = viewModel::selectSubChannel,
                             onSelectSubFilter = viewModel::selectSubFilter,
                             onToggleSubscribeChannel = viewModel::toggleSubscribeChannel,

@@ -74,7 +74,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.FormatUtils
 import com.example.model.ChannelInfo
@@ -138,7 +146,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item {
+            item(key = "home_explore", contentType = "explore_chip") {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -162,7 +170,11 @@ fun HomeScreen(
                     }
                 }
             }
-            items(VideoCategory.entries, key = { it.name }) { category ->
+            items(
+                items = VideoCategory.entries,
+                key = { it.name },
+                contentType = { "category_chip" },
+            ) { category ->
                 val selected = category == selectedCategory
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -243,8 +255,8 @@ fun HomeScreen(
                                 onSecondary = onRefresh,
                             )
                         } else {
-                            val topBatch = videos.take(3)
-                            val remainingBatch = videos.drop(3)
+                            val topBatch = remember(videos) { videos.take(3) }
+                            val remainingBatch = remember(videos) { videos.drop(3) }
 
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 310.dp else 360.dp),
@@ -253,7 +265,11 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                item(
+                                    key = "home_discovery_header",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "discovery_header",
+                                ) {
                                     HomeDiscoveryHeader(
                                         subscribedChannels = subscribedChannels,
                                         trendingTopics = trendingTopics,
@@ -265,7 +281,11 @@ fun HomeScreen(
                                     )
                                 }
 
-                                items(topBatch, key = { it.videoId }) { video ->
+                                items(
+                                    items = topBatch,
+                                    key = { it.videoId },
+                                    contentType = { "video_card" },
+                                ) { video ->
                                     YouTubeStyleVideoCard(
                                         video = video,
                                         onPlay = { onPlayVideo(video) },
@@ -278,7 +298,11 @@ fun HomeScreen(
                                 }
 
                                 if (shortsPreview.isNotEmpty()) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                    item(
+                                        key = "home_shorts_shelf",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "shorts_shelf",
+                                    ) {
                                         YouTubeShortsShelf(
                                             shorts = shortsPreview.take(10),
                                             onSelectShort = { item ->
@@ -291,7 +315,11 @@ fun HomeScreen(
                                     }
                                 }
 
-                                items(remainingBatch, key = { it.videoId }) { video ->
+                                items(
+                                    items = remainingBatch,
+                                    key = { it.videoId },
+                                    contentType = { "video_card" },
+                                ) { video ->
                                     YouTubeStyleVideoCard(
                                         video = video,
                                         onPlay = { onPlayVideo(video) },
@@ -398,6 +426,20 @@ private fun HomeDiscoveryHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    val spinAngle = if (isRefreshing) {
+                        val infiniteTransition = rememberInfiniteTransition(label = "refresh_spin")
+                        infiniteTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 800, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart,
+                            ),
+                            label = "refresh_angle",
+                        ).value
+                    } else {
+                        0f
+                    }
                     IconButton(
                         onClick = onRefresh,
                         enabled = !isRefreshing,
@@ -407,7 +449,9 @@ private fun HomeDiscoveryHeader(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Refresh feed",
                             tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer { rotationZ = spinAngle },
                         )
                     }
                     Surface(
@@ -447,7 +491,11 @@ private fun HomeDiscoveryHeader(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.testTag("home_trending_topics_row"),
             ) {
-                items(trendingTopics, key = { "trend_topic_$it" }) { topic ->
+                items(
+                    items = trendingTopics,
+                    key = { "trend_topic_$it" },
+                    contentType = { "trending_topic_chip" },
+                ) { topic ->
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -487,7 +535,11 @@ private fun HomeDiscoveryHeader(
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(subscribedChannels, key = { "home_sub_${it.channelId}" }) { channel ->
+                items(
+                    items = subscribedChannels,
+                    key = { "home_sub_${it.channelId}" },
+                    contentType = { "home_sub_chip" },
+                ) { channel ->
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -538,12 +590,27 @@ fun YouTubeStyleVideoCard(
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val metaLine = buildList {
-        add(video.channelTitle)
-        val views = FormatUtils.formatViewCount(video.viewCount)
-        if (views.isNotEmpty()) add(views)
-        add(video.publishedLabel)
-    }.joinToString(" · ")
+    val metaLine = remember(video.channelTitle, video.viewCount, video.publishedLabel) {
+        buildList {
+            add(video.channelTitle)
+            val views = FormatUtils.formatViewCount(video.viewCount)
+            if (views.isNotEmpty()) add(views)
+            add(video.publishedLabel)
+        }.joinToString(" · ")
+    }
+    val imageRequest = remember(video.thumbnailUrl, context) {
+        ImageRequest.Builder(context)
+            .data(video.thumbnailUrl)
+            .crossfade(160)
+            .build()
+    }
+    val badgeText = remember(video.durationLabel, video.isShort, video.category) {
+        when {
+            video.durationLabel.isNotBlank() -> video.durationLabel
+            video.isShort -> "SHORTS"
+            else -> video.category.label.uppercase()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -559,17 +626,12 @@ fun YouTubeStyleVideoCard(
                 .background(MaterialTheme.colorScheme.surfaceContainer),
         ) {
             AsyncImage(
-                model = video.thumbnailUrl,
+                model = imageRequest,
                 contentDescription = stringResource(R.string.cd_video_thumbnail),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
             // Classic dark duration badge bottom-right
-            val badgeText = when {
-                video.durationLabel.isNotBlank() -> video.durationLabel
-                video.isShort -> "SHORTS"
-                else -> video.category.label.uppercase()
-            }
             Surface(
                 shape = RoundedCornerShape(4.dp),
                 color = if (video.isShort) MaterialTheme.colorScheme.primary
@@ -783,7 +845,18 @@ private fun YouTubeShortsShelf(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(shorts, key = { "shelf_${it.videoId}" }) { item ->
+            items(
+                items = shorts,
+                key = { "shelf_${it.videoId}" },
+                contentType = { "short_shelf_card" },
+            ) { item ->
+                val context = LocalContext.current
+                val shortThumbRequest = remember(item.thumbnailUrl, context) {
+                    ImageRequest.Builder(context)
+                        .data(item.thumbnailUrl)
+                        .crossfade(140)
+                        .build()
+                }
                 Box(
                     modifier = Modifier
                         .width(154.dp)
@@ -793,7 +866,7 @@ private fun YouTubeShortsShelf(
                         .clickable { onSelectShort(item) },
                 ) {
                     AsyncImage(
-                        model = item.thumbnailUrl,
+                        model = shortThumbRequest,
                         contentDescription = stringResource(R.string.cd_video_thumbnail),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

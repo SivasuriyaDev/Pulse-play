@@ -38,6 +38,8 @@ class RecommendationEngine {
         interests: Map<String, UserInterestEntity>,
         likedAndWatchedTitles: List<String>,
         recentHistory: List<WatchHistoryEntity> = emptyList(),
+        prioritizedNewVideoIds: Set<String> = emptySet(),
+        refreshSeed: Int = 0,
         nowMillis: Long = System.currentTimeMillis(),
     ): List<VideoItem> {
         val allSubTitles = subscribedChannelTitles + subscribedChannels.map { it.channelTitle }
@@ -76,12 +78,19 @@ class RecommendationEngine {
             .take(40)
             .associate { (k, v) -> k to (1.0f + (v - 1).coerceAtMost(4) * 0.45f) }
 
-        val recentHistoryTokens = recentHistory.take(16).mapIndexed { index, entry ->
-            val recencyWeight = ((16 - index).toFloat() / 16f).coerceIn(0.25f, 1.0f)
+        val recentHistoryTokens = recentHistory.take(18).mapIndexed { index, entry ->
+            val recencyWeight = ((18 - index).toFloat() / 18f).coerceIn(0.25f, 1.0f)
             Triple(entry.title, extractKeywords(listOf(entry.title)), recencyWeight)
         }
-        val watchedChannelIds = recentHistory.take(20).map { it.channelId }.toSet()
-        val watchedChannelKeys = recentHistory.take(20)
+        val channelAffinity = computeChannelWatchAffinity(
+            watchHistory = recentHistory,
+            likedIds = likedIds,
+            savedIds = savedIds,
+            cached = cached,
+            nowMillis = nowMillis,
+        )
+        val watchedChannelIds = recentHistory.take(24).map { it.channelId }.toSet()
+        val watchedChannelKeys = recentHistory.take(24)
             .map { normalizeChannelKey(it.channelTitle) }
             .filter { it.isNotEmpty() }
             .toSet()
@@ -142,7 +151,12 @@ class RecommendationEngine {
 
             val categoryScore = (interest?.affinityScore ?: 0f).coerceIn(-5f, 12f)
             val subBoost = if (isSub) 7.0f else 0f
-            val watchedChannelBoost = if (isFromWatchedChannel) 3.8f else 0f
+            val channelAffinityScore = maxOf(
+                channelAffinity[entity.channelId] ?: 0f,
+                if (channelKey.isNotEmpty()) channelAffinity[channelKey] ?: 0f else 0f,
+            ).coerceAtMost(8.0f)
+            val watchedChannelBoost = if (isFromWatchedChannel) (2.5f + channelAffinityScore * 0.55f).coerceAtMost(6.5f) else 0f
+            val subAffinityBonus = if (isSub) (channelAffinityScore * 0.65f).coerceAtMost(5.0f) else 0f
             val tokenHits = videoTokens.count { it in tasteTokens }
             val keywordBoost = (tokenHits * 1.4f + bestHistoryWeight * 1.5f).coerceAtMost(6.5f)
             val popularityScore = if (entity.viewCount > 0L) {
@@ -159,12 +173,21 @@ class RecommendationEngine {
             } else {
                 0f
             }
-            val watchedPenalty = if (isWatched && categoryFilter == VideoCategory.FOR_YOU) -8.5f else 0f
+            val isFreshPullItem = entity.videoId in prioritizedNewVideoIds && !isWatched
+            val freshRefreshBoost = if (isFreshPullItem && categoryFilter == VideoCategory.FOR_YOU) 6.5f else 0f
+            val refreshTieBreak = if (refreshSeed > 0 && categoryFilter == VideoCategory.FOR_YOU && !isWatched) {
+                val hash = (entity.videoId.hashCode() xor (refreshSeed * 2_654_435_761.toInt())) and 0x7FFF
+                (hash % 100) / 100f * 1.85f
+            } else {
+                0f
+            }
+            val watchedPenalty = if (isWatched && categoryFilter == VideoCategory.FOR_YOU) -9.5f else 0f
 
             val finalScore = when (categoryFilter) {
-                VideoCategory.TRENDING -> popularityScore * 1.9f + freshnessScore * 1.5f + trendingBoost
+                VideoCategory.TRENDING -> popularityScore * 1.9f + freshnessScore * 1.5f + trendingBoost + refreshTieBreak
                 else -> categoryScore +
                     subBoost +
+                    subAffinityBonus +
                     subCatMatchBoost +
                     subTopicBoost +
                     watchedChannelBoost +
@@ -172,6 +195,8 @@ class RecommendationEngine {
                     popularityScore +
                     freshnessScore +
                     trendingBoost +
+                    freshRefreshBoost +
+                    refreshTieBreak +
                     watchedPenalty
             }
 
@@ -211,6 +236,125 @@ class RecommendationEngine {
     }
 
     /**
+     * Computes watch-affinity scores per channelId (and normalized channelTitle key) using
+     * total watch frequency, recency decay, completion/progress fraction, likes, and saves.
+     */
+    fun computeChannelWatchAffinity(
+        watchHistory: List<WatchHistoryEntity>,
+        likedIds: Set<String> = emptySet(),
+        savedIds: Set<String> = emptySet(),
+        cached: List<CachedVideoEntity> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Map<String, Float> {
+        val scores = mutableMapOf<String, Float>()
+        fun addScore(channelId: String, channelTitle: String, delta: Float) {
+            if (delta <= 0f) return
+            if (channelId.isNotBlank()) {
+                scores[channelId] = (scores[channelId] ?: 0f) + delta
+            }
+            val key = normalizeChannelKey(channelTitle)
+            if (key.isNotEmpty()) {
+                scores[key] = (scores[key] ?: 0f) + delta
+            }
+        }
+
+        watchHistory.forEach { entry ->
+            val ageHours = ((nowMillis - entry.watchedAtMillis).coerceAtLeast(0L) / 3_600_000.0)
+            val recencyWeight = (1.0 / (1.0 + ageHours / 168.0)).toFloat().coerceIn(0.25f, 1.0f)
+            val completionBonus = if (entry.durationSeconds > 0L && entry.resumePositionSeconds > 0L) {
+                (entry.resumePositionSeconds.toFloat() / entry.durationSeconds.toFloat()).coerceIn(0f, 1f) * 1.2f
+            } else {
+                0.35f
+            }
+            val interactionBonus = (if (entry.videoId in likedIds) 1.5f else 0f) +
+                (if (entry.videoId in savedIds) 0.9f else 0f)
+            addScore(entry.channelId, entry.channelTitle, (2.2f * recencyWeight) + completionBonus + interactionBonus)
+        }
+
+        val historyVideoIds = watchHistory.map { it.videoId }.toSet()
+        cached.forEach { entity ->
+            if (entity.videoId !in historyVideoIds) {
+                val bonus = (if (entity.videoId in likedIds) 2.4f else 0f) +
+                    (if (entity.videoId in savedIds) 1.2f else 0f)
+                if (bonus > 0f) addScore(entity.channelId, entity.channelTitle, bonus)
+            }
+        }
+        return scores
+    }
+
+    /**
+     * Orders subscribed channels so the user's most-watched & most-engaged channels appear
+     * FIRST on the Subscriptions page (just like YouTube).
+     */
+    fun rankChannelsByWatchAffinity(
+        subscriptions: List<SubscriptionEntity>,
+        watchHistory: List<WatchHistoryEntity>,
+        likedIds: Set<String> = emptySet(),
+        savedIds: Set<String> = emptySet(),
+        cached: List<CachedVideoEntity> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<SubscriptionEntity> {
+        if (subscriptions.size <= 1) return subscriptions
+        val affinity = computeChannelWatchAffinity(watchHistory, likedIds, savedIds, cached, nowMillis)
+        val latestWatchByChannel = mutableMapOf<String, Long>()
+        watchHistory.forEach { entry ->
+            if (entry.channelId.isNotBlank()) {
+                latestWatchByChannel[entry.channelId] = maxOf(
+                    latestWatchByChannel[entry.channelId] ?: 0L,
+                    entry.watchedAtMillis,
+                )
+            }
+            val key = normalizeChannelKey(entry.channelTitle)
+            if (key.isNotEmpty()) {
+                latestWatchByChannel[key] = maxOf(
+                    latestWatchByChannel[key] ?: 0L,
+                    entry.watchedAtMillis,
+                )
+            }
+        }
+
+        return subscriptions.sortedWith(
+            compareByDescending<SubscriptionEntity> { sub ->
+                val chKey = normalizeChannelKey(sub.channelTitle)
+                maxOf(affinity[sub.channelId] ?: 0f, if (chKey.isNotEmpty()) affinity[chKey] ?: 0f else 0f)
+            }.thenByDescending { sub ->
+                val chKey = normalizeChannelKey(sub.channelTitle)
+                maxOf(
+                    latestWatchByChannel[sub.channelId] ?: 0L,
+                    if (chKey.isNotEmpty()) latestWatchByChannel[chKey] ?: 0L else 0L,
+                )
+            }.thenByDescending { it.subscribedAtMillis },
+        )
+    }
+
+    /**
+     * Ranks the Subscriptions feed by balancing freshness with channel watch affinity so
+     * recent uploads from most-watched creators surface at the top without hiding brand-new videos.
+     */
+    fun sortSubscriptionsFeed(
+        videos: List<VideoItem>,
+        watchHistory: List<WatchHistoryEntity>,
+        likedIds: Set<String> = emptySet(),
+        savedIds: Set<String> = emptySet(),
+        cached: List<CachedVideoEntity> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<VideoItem> {
+        if (videos.size <= 1) return videos
+        val affinity = computeChannelWatchAffinity(watchHistory, likedIds, savedIds, cached, nowMillis)
+        return videos.sortedByDescending { video ->
+            val ageHours = ((nowMillis - video.publishedAtMillis).coerceAtLeast(0L) / 3_600_000.0)
+            val recencyScore = (12.0 / (1.0 + ageHours / 36.0)).toFloat()
+            val chKey = normalizeChannelKey(video.channelTitle)
+            val chAffinity = maxOf(
+                affinity[video.channelId] ?: 0f,
+                if (chKey.isNotEmpty()) affinity[chKey] ?: 0f else 0f,
+            ).coerceAtMost(10f)
+            val unwatchedBoost = if (!video.isWatched) 2.2f else -2.0f
+            recencyScore + chAffinity * 0.85f + unwatchedBoost
+        }
+    }
+
+    /**
      * Generates YouTube discovery search queries matching the content types (categories &
      * dominant topics) of the user's subscribed channels so Home suggests similar creators.
      */
@@ -218,6 +362,7 @@ class RecommendationEngine {
         subscriptions: List<SubscriptionEntity>,
         cached: List<CachedVideoEntity>,
         limit: Int = 4,
+        refreshSeed: Int = 0,
     ): List<String> {
         if (subscriptions.isEmpty()) return emptyList()
         val subIds = subscriptions.map { it.channelId }.toSet()
@@ -247,27 +392,39 @@ class RecommendationEngine {
             }
         }
 
+        val qualifiers = listOf("latest", "new videos", "trending today", "popular 2026", "best new")
+        val qualifier = qualifiers[refreshSeed.coerceAtLeast(0) % qualifiers.size]
+
         val queries = linkedSetOf<String>()
-        // Top recurring content-type topics from subscribed channels
         val topTokens = tokenCounts.entries
             .filter { it.value >= 2 }
             .sortedByDescending { it.value }
             .map { it.key }
-        if (topTokens.size >= 2) {
-            queries.add("${topTokens[0]} ${topTokens[1]}")
+        val rotatedTokens = if (topTokens.size > 1 && refreshSeed > 0) {
+            val shift = refreshSeed % topTokens.size
+            topTokens.drop(shift) + topTokens.take(shift)
+        } else {
+            topTokens
         }
-        topTokens.take(limit).forEach { tok ->
-            if (queries.size < limit) queries.add("$tok latest")
+        if (rotatedTokens.size >= 2) {
+            queries.add("${rotatedTokens[0]} ${rotatedTokens[1]} $qualifier")
+        }
+        rotatedTokens.take(limit).forEach { tok ->
+            if (queries.size < limit) queries.add("$tok $qualifier")
         }
 
-        // Category-level discovery queries for subscribed niches
-        catCounts.entries
-            .sortedByDescending { it.value }
-            .forEach { (cat, _) ->
-                if (queries.size < limit) {
-                    queries.add("${cat.label.lowercase(Locale.US)} trending videos")
-                }
+        val sortedCats = catCounts.entries.sortedByDescending { it.value }.map { it.key }
+        val rotatedCats = if (sortedCats.size > 1 && refreshSeed > 0) {
+            val shift = refreshSeed % sortedCats.size
+            sortedCats.drop(shift) + sortedCats.take(shift)
+        } else {
+            sortedCats
+        }
+        rotatedCats.forEach { cat ->
+            if (queries.size < limit) {
+                queries.add("${cat.label.lowercase(Locale.US)} $qualifier")
             }
+        }
 
         return queries.take(limit)
     }
@@ -392,12 +549,23 @@ class RecommendationEngine {
     fun buildSearchQueriesFromHistory(
         recentHistory: List<WatchHistoryEntity>,
         limit: Int = 4,
+        refreshSeed: Int = 0,
     ): List<String> {
         if (recentHistory.isEmpty()) return emptyList()
         val queries = linkedSetOf<String>()
+        val qualifiers = listOf("", "new", "latest", "today", "2026")
+        val qualifier = qualifiers[refreshSeed.coerceAtLeast(0) % qualifiers.size]
 
-        // 1) Extract topic phrases from top recent watched titles
-        for (entry in recentHistory.take(8)) {
+        val historyWindow = recentHistory.take(16)
+        val rotatedHistory = if (historyWindow.size > limit && refreshSeed > 0) {
+            val shift = (refreshSeed * 2) % historyWindow.size
+            historyWindow.drop(shift) + historyWindow.take(shift)
+        } else {
+            historyWindow
+        }
+
+        // 1) Extract topic phrases from rotated recent watched titles
+        for (entry in rotatedHistory) {
             val words = entry.title
                 .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
                 .trim()
@@ -406,8 +574,9 @@ class RecommendationEngine {
                     word.length >= 3 && word.lowercase(Locale.US) !in stopWords
                 }
             if (words.isNotEmpty()) {
-                val query = words.take(3).joinToString(" ")
-                if (query.length >= 4) {
+                val base = words.take(3).joinToString(" ")
+                val query = if (qualifier.isNotEmpty()) "$base $qualifier" else base
+                if (base.length >= 4) {
                     queries.add(query)
                 }
             }
@@ -416,15 +585,23 @@ class RecommendationEngine {
 
         // 2) Add top recent channel names if slots remain
         if (queries.size < limit) {
-            for (entry in recentHistory.take(6)) {
-                val channel = entry.channelTitle.trim()
-                if (channel.isNotBlank() &&
-                    !channel.equals("YouTube", ignoreCase = true) &&
-                    !channel.equals("YouTube Creator", ignoreCase = true) &&
-                    !channel.equals("YouTube Shorts", ignoreCase = true)
-                ) {
-                    queries.add(channel)
+            val rotatedChannels = historyWindow
+                .map { it.channelTitle.trim() }
+                .filter { channel ->
+                    channel.isNotBlank() &&
+                        !channel.equals("YouTube", ignoreCase = true) &&
+                        !channel.equals("YouTube Creator", ignoreCase = true) &&
+                        !channel.equals("YouTube Shorts", ignoreCase = true)
                 }
+                .distinct()
+            val shiftedChannels = if (rotatedChannels.size > 1 && refreshSeed > 0) {
+                val shift = refreshSeed % rotatedChannels.size
+                rotatedChannels.drop(shift) + rotatedChannels.take(shift)
+            } else {
+                rotatedChannels
+            }
+            for (channel in shiftedChannels) {
+                queries.add(if (qualifier.isNotEmpty()) "$channel $qualifier" else channel)
                 if (queries.size >= limit) break
             }
         }

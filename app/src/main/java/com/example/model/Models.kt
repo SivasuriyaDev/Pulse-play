@@ -1,5 +1,7 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+
 enum class AppTab(val label: String) {
     HOME("Home"),
     SHORTS("Shorts"),
@@ -34,6 +36,7 @@ enum class VideoCategory(val label: String) {
     TRAVEL("Travel"),
 }
 
+@Immutable
 data class ChannelInfo(
     val channelId: String,
     val title: String,
@@ -44,6 +47,7 @@ data class ChannelInfo(
     val description: String = "",
 )
 
+@Immutable
 data class VideoItem(
     val videoId: String,
     val title: String,
@@ -84,6 +88,7 @@ enum class VideoSource {
     OEMBED_IMPORT,
 }
 
+@Immutable
 data class PlaylistInfo(
     val playlistId: Long,
     val name: String,
@@ -92,6 +97,7 @@ data class PlaylistInfo(
     val createdAt: Long,
 )
 
+@Immutable
 data class UserStats(
     val videosWatched: Int = 0,
     val likedCount: Int = 0,
@@ -100,17 +106,20 @@ data class UserStats(
     val feedAdsBlocked: Int = 0,
 )
 
+@Immutable
 data class InterestTuning(
     val category: VideoCategory,
     val score: Float,
     val isMuted: Boolean,
 )
 
+@Immutable
 data class NotificationItem(
     val video: VideoItem,
     val isUnread: Boolean = true,
 )
 
+@Immutable
 sealed interface FeedUiState {
     data object Loading : FeedUiState
     data class Success(val videos: List<VideoItem>, val isRefreshing: Boolean = false) : FeedUiState

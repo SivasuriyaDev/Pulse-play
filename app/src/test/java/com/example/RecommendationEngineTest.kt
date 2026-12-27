@@ -271,4 +271,124 @@ class RecommendationEngineTest {
         assertEquals("3:00", com.example.data.FormatUtils.formatSeconds(180L))
         assertEquals("1:01:05", com.example.data.FormatUtils.formatSeconds(3665L))
     }
+
+    @Test
+    fun `rankChannelsByWatchAffinity puts most-watched channels first on subscriptions page`() {
+        val now = 1_750_000_000_000L
+        val subs = listOf(
+            SubscriptionEntity(
+                channelId = "UC_rare",
+                channelTitle = "Occasional Channel",
+                handle = "@occasional",
+                categoryName = VideoCategory.TECH.name,
+                initials = "OC",
+                accentHex = 0xFF111111L,
+                subscribedAtMillis = now - 10_000L,
+            ),
+            SubscriptionEntity(
+                channelId = "UC_fav",
+                channelTitle = "Favorite Creator",
+                handle = "@fav",
+                categoryName = VideoCategory.GAMING.name,
+                initials = "FC",
+                accentHex = 0xFF222222L,
+                subscribedAtMillis = now - 500_000L,
+            ),
+            SubscriptionEntity(
+                channelId = "UC_mid",
+                channelTitle = "Mid Creator",
+                handle = "@mid",
+                categoryName = VideoCategory.MUSIC.name,
+                initials = "MC",
+                accentHex = 0xFF333333L,
+                subscribedAtMillis = now - 200_000L,
+            ),
+        )
+        val history = listOf(
+            WatchHistoryEntity("v1", "Game 1", "UC_fav", "Favorite Creator", "", VideoCategory.GAMING.name, 100L, now - 1_000L, 500L, 600L),
+            WatchHistoryEntity("v2", "Game 2", "UC_fav", "Favorite Creator", "", VideoCategory.GAMING.name, 100L, now - 5_000L, 400L, 600L),
+            WatchHistoryEntity("v3", "Game 3", "UC_fav", "Favorite Creator", "", VideoCategory.GAMING.name, 100L, now - 9_000L, 300L, 600L),
+            WatchHistoryEntity("v4", "Song 1", "UC_mid", "Mid Creator", "", VideoCategory.MUSIC.name, 100L, now - 30_000L, 200L, 300L),
+        )
+
+        val ranked = engine.rankChannelsByWatchAffinity(
+            subscriptions = subs,
+            watchHistory = history,
+            nowMillis = now,
+        )
+        assertEquals(listOf("UC_fav", "UC_mid", "UC_rare"), ranked.map { it.channelId })
+    }
+
+    @Test
+    fun `fresh videos from refresh are prioritized and queries rotate across refresh cycles`() {
+        val now = 1_750_000_000_000L
+        val cached = listOf(
+            CachedVideoEntity(
+                videoId = "old_vid_0001",
+                title = "Old General Video",
+                channelId = "UC_old",
+                channelTitle = "Old Channel",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/old_vid_0001/hqdefault.jpg",
+                publishedAtMillis = now - 48L * 3_600_000L,
+                viewCount = 200_000L,
+                categoryName = VideoCategory.TRENDING.name,
+                isShort = false,
+                durationLabel = "08:00",
+                sourceName = VideoSource.YOUTUBE_API.name,
+                accentHex = 0xFF444444L,
+                channelInitials = "OC",
+            ),
+            CachedVideoEntity(
+                videoId = "new_vid_0002",
+                title = "Fresh Uploaded Highlight",
+                channelId = "UC_new",
+                channelTitle = "New Channel",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/new_vid_0002/hqdefault.jpg",
+                publishedAtMillis = now - 2L * 3_600_000L,
+                viewCount = 50_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "11:00",
+                sourceName = VideoSource.YOUTUBE_API.name,
+                accentHex = 0xFF555555L,
+                channelInitials = "NC",
+            ),
+        )
+
+        val ranked = engine.buildRankedFeed(
+            cached = cached,
+            categoryFilter = VideoCategory.FOR_YOU,
+            subscribedIds = emptySet(),
+            likedIds = emptySet(),
+            savedIds = emptySet(),
+            watchedIds = emptySet(),
+            dismissedIds = emptySet(),
+            interests = emptyMap(),
+            likedAndWatchedTitles = emptyList(),
+            prioritizedNewVideoIds = setOf("new_vid_0002"),
+            refreshSeed = 2,
+            nowMillis = now,
+        )
+        assertEquals("new_vid_0002", ranked.first().videoId)
+        assertTrue(ranked.all { it.recommendationReason == null })
+
+        val subs = listOf(
+            SubscriptionEntity("UC_t", "Tech Daily", "@techdaily", VideoCategory.TECH.name, "TD", 0xFF112233L),
+            SubscriptionEntity("UC_m", "Music World", "@musicworld", VideoCategory.MUSIC.name, "MW", 0xFF445566L),
+        )
+        val q0 = engine.buildContentTypeQueries(subs, cached, limit = 3, refreshSeed = 0)
+        val q1 = engine.buildContentTypeQueries(subs, cached, limit = 3, refreshSeed = 1)
+        assertTrue(q0 != q1)
+
+        val history = listOf(
+            WatchHistoryEntity("h1", "Kotlin Compose Animation Guide", "UC_1", "Dev One", "", VideoCategory.CODING.name, 1000L),
+            WatchHistoryEntity("h2", "Tamil Latest Acoustic Hits", "UC_2", "Music Two", "", VideoCategory.MUSIC.name, 2000L),
+            WatchHistoryEntity("h3", "Pixel Night Photography Review", "UC_3", "Tech Three", "", VideoCategory.TECH.name, 3000L),
+        )
+        val hq0 = engine.buildSearchQueriesFromHistory(history, limit = 3, refreshSeed = 0)
+        val hq1 = engine.buildSearchQueriesFromHistory(history, limit = 3, refreshSeed = 1)
+        assertTrue(hq0 != hq1)
+    }
 }

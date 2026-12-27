@@ -1151,7 +1151,7 @@ object YouTubeWebSupport {
               __upsellTimer = setTimeout(function() {
                 __upsellTimer = null;
                 pulseDismissAppUpsells();
-              }, 80);
+              }, 150);
             });
             var __obsTarget = document.body || document.documentElement;
             if (__obsTarget) {
