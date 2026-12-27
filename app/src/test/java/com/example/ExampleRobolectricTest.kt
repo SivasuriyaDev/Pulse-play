@@ -116,15 +116,28 @@ class ExampleRobolectricTest {
     assertTrue(pipJs.contains("background: transparent !important;"))
     assertTrue(pipJs.contains("window.__pulseBackgroundPlay = true;"))
     assertTrue(pipJs.contains("window.__pulsePipMode = true;"))
+    assertTrue(pipJs.contains("html #player-container-id:not(:fullscreen)"))
+    assertTrue(pipJs.contains("width: 100vw !important;"))
+    assertTrue(pipJs.contains("height: 100vh !important;"))
+    assertTrue(pipJs.contains("window.scrollTo(0, 0)"))
     assertTrue(pipJs.contains("Document.prototype.hasFocus"))
     assertTrue(pipJs.contains("addEventListener('blur'"))
     assertTrue(pipJs.contains("addEventListener('freeze'"))
     assertFalse(pipJs.contains("ytm-video-with-context-renderer video"))
+
+    val watchJs = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      compactPipMode = false,
+      allowBackgroundPlay = true,
+    )
+    assertTrue(watchJs.contains("if (window.__pulsePipMode) return;"))
   }
 
   @Test
   fun `buildZoomToFitJs toggles object-fit between cover and contain`() {
     val fillJs = YouTubeWebSupport.buildZoomToFitJs(enabled = true)
+    assertTrue(fillJs.contains("if (window.__pulsePipMode) return;"))
     assertTrue(fillJs.contains("window.__pulseZoomToFit = true;"))
     assertTrue(fillJs.contains("__pulsePlayZoomCss"))
     assertTrue(fillJs.contains("object-fit: cover !important;"))

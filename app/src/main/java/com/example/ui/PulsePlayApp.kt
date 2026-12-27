@@ -497,7 +497,7 @@ fun PulsePlayApp(
         // Unified Watch Player: Full-screen Watch, Draggable In-App Floating PiP, System Home PiP, or Audio-Only container
         activeVideo?.let { video ->
             val density = LocalDensity.current
-            val pipWidthDp = if (isExpandedScreen) 260.dp else 212.dp
+            val pipWidthDp = if (isExpandedScreen) 268.dp else 224.dp
             val pipHeightDp = pipWidthDp * 9f / 16f
             val edgePaddingPx = with(density) { 12.dp.toPx() }
             val topClearancePx = WindowInsets.statusBars.getTop(density).toFloat() + with(density) { 12.dp.toPx() }
@@ -520,6 +520,8 @@ fun PulsePlayApp(
                     .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
                     .width(pipWidthDp)
                     .height(pipHeightDp)
+                    .background(Color.Black)
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)))
                     .pointerInput(maxOffsetX, maxOffsetY, topClearancePx) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -531,12 +533,8 @@ fun PulsePlayApp(
                 else -> Modifier.size(1.dp).alpha(0f)
             }
 
-            Surface(
-                modifier = playerContainerModifier,
-                shape = RoundedCornerShape(0.dp),
-                shadowElevation = 0.dp,
-                border = if (isInAppMiniPip) BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)) else null,
-                color = Color(0xFF0F0F0F),
+            Box(
+                modifier = playerContainerModifier.background(if (isInAppMiniPip || isInPipMode) Color.Black else Color(0xFF0F0F0F)),
             ) {
                 PlayerScreen(
                     video = video,

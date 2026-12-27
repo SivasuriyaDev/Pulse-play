@@ -11,6 +11,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color as AndroidColor
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,7 +31,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.TextView
+import android.widget.ImageButton
+import android.widget.ImageView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -163,12 +169,65 @@ fun OriginalYouTubeScreen(
 
     var customView by remember { mutableStateOf<View?>(null) }
     var customVideoChild by remember { mutableStateOf<View?>(null) }
-    var customZoomPill by remember { mutableStateOf<TextView?>(null) }
+    var customZoomButton by remember { mutableStateOf<ImageButton?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    fun createZoomIconDrawable(filled: Boolean, density: Float): Drawable = object : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f * density
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val half = minOf(b.width(), b.height()) * 0.34f
+            val arm = half * 0.56f
+            if (!filled) {
+                // Outward expand brackets (tap to zoom to fill)
+                // Top-left
+                canvas.drawLine(cx - half, cy - half + arm, cx - half, cy - half, paint)
+                canvas.drawLine(cx - half, cy - half, cx - half + arm, cy - half, paint)
+                // Top-right
+                canvas.drawLine(cx + half - arm, cy - half, cx + half, cy - half, paint)
+                canvas.drawLine(cx + half, cy - half, cx + half, cy - half + arm, paint)
+                // Bottom-left
+                canvas.drawLine(cx - half, cy + half - arm, cx - half, cy + half, paint)
+                canvas.drawLine(cx - half, cy + half, cx - half + arm, cy + half, paint)
+                // Bottom-right
+                canvas.drawLine(cx + half - arm, cy + half, cx + half, cy + half, paint)
+                canvas.drawLine(cx + half, cy + half, cx + half, cy + half - arm, paint)
+            } else {
+                // Inward fit brackets (tap to switch back to fit)
+                val inner = half * 0.28f
+                // Top-left
+                canvas.drawLine(cx - half, cy - inner, cx - inner, cy - inner, paint)
+                canvas.drawLine(cx - inner, cy - inner, cx - inner, cy - half, paint)
+                // Top-right
+                canvas.drawLine(cx + half, cy - inner, cx + inner, cy - inner, paint)
+                canvas.drawLine(cx + inner, cy - inner, cx + inner, cy - half, paint)
+                // Bottom-left
+                canvas.drawLine(cx - half, cy + inner, cx - inner, cy + inner, paint)
+                canvas.drawLine(cx - inner, cy + inner, cx - inner, cy + half, paint)
+                // Bottom-right
+                canvas.drawLine(cx + half, cy + inner, cx + inner, cy + inner, paint)
+                canvas.drawLine(cx + inner, cy + inner, cx + inner, cy + half, paint)
+            }
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
 
     fun applyZoomToFullscreenViews(enabled: Boolean) {
         val videoChild = customVideoChild
-        val pill = customZoomPill
+        val btn = customZoomButton
         val wrapper = customView
         if (videoChild != null && wrapper != null) {
             val w = wrapper.width.toFloat()
@@ -186,9 +245,10 @@ fun OriginalYouTubeScreen(
                 .setDuration(180L)
                 .start()
         }
-        if (pill != null) {
-            pill.text = if (enabled) "Fit" else "Zoom to fill"
-            pill.contentDescription = if (enabled) "Switch video to fit" else "Zoom video to fill screen"
+        if (btn != null) {
+            val density = btn.resources.displayMetrics.density
+            btn.setImageDrawable(createZoomIconDrawable(enabled, density))
+            btn.contentDescription = if (enabled) "Switch video to fit" else "Zoom video to fill screen"
         }
     }
 
@@ -354,7 +414,7 @@ fun OriginalYouTubeScreen(
         customViewCallback?.onCustomViewHidden()
         customView = null
         customVideoChild = null
-        customZoomPill = null
+        customZoomButton = null
         customViewCallback = null
         activity?.let { act ->
             act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -442,6 +502,16 @@ fun OriginalYouTubeScreen(
         val wv = webViewRef ?: return@LaunchedEffect
         if (!isSignInUrl(wv.url ?: currentUrl)) {
             runCatching {
+                if (compactPipMode) {
+                    wv.setBackgroundColor(AndroidColor.BLACK)
+                    wv.scrollTo(0, 0)
+                    wv.requestLayout()
+                    wv.invalidate()
+                } else {
+                    wv.setBackgroundColor(AndroidColor.parseColor("#0F0F0F"))
+                    wv.requestLayout()
+                    wv.invalidate()
+                }
                 wv.evaluateJavascript(cleanupJs, null)
                 if (!isOccluded) {
                     wv.onResume()
@@ -452,14 +522,16 @@ fun OriginalYouTubeScreen(
                             window.__pulsePipMode = $compactPipMode;
                             if ($compactPipMode) {
                               window.__pulseUserPaused = ${desiredPaused == true};
+                              try { window.scrollTo(0, 0); } catch(e){}
                             }
                             if ($shouldResumeInPip) {
                               document.querySelectorAll('video').forEach(function(v){
                                 try {
                                   v.style.opacity = '1';
                                   v.style.visibility = 'visible';
+                                  v.style.transform = 'none';
                                   v.__pulsePipResumeCount = 0;
-                                  if (v.paused && v.readyState > 0 && !v.ended) {
+                                  if (v.paused && v.readyState >= 1 && !v.ended) {
                                     if (!window.__pulseDeviceMuted) v.muted = false;
                                     var p = v.play();
                                     if (p && p.catch) p.catch(function(){});
@@ -472,11 +544,43 @@ fun OriginalYouTubeScreen(
                     """.trimIndent()
                     wv.evaluateJavascript(pipSyncJs, null)
                     if (compactPipMode && shouldResumeInPip) {
-                        kotlinx.coroutines.delay(320)
-                        val activeWv = webViewRef
-                        if (activeWv === wv && activeWv.isAttachedToWindow && !latestOccluded) {
+                        var keepAliveTicks = 0
+                        while (keepAliveTicks < 10) {
+                            kotlinx.coroutines.delay(if (keepAliveTicks == 0) 280L else 1200L)
+                            val activeWv = webViewRef ?: break
+                            if (activeWv !== wv || !activeWv.isAttachedToWindow || latestOccluded || !latestCompactPip) break
+                            if (keepAliveTicks == 0) {
+                                activeWv.scrollTo(0, 0)
+                                activeWv.requestLayout()
+                                activeWv.invalidate()
+                            }
                             activeWv.onResume()
-                            activeWv.evaluateJavascript(pipSyncJs, null)
+                            activeWv.evaluateJavascript(
+                                """
+                                (function(){
+                                  try {
+                                    window.__pulsePipMode = true;
+                                    if ((window.scrollY || 0) !== 0) window.scrollTo(0, 0);
+                                    var oldW = document.getElementById('__pulsePlayWatchCss');
+                                    if (oldW && oldW.textContent !== '') { oldW.dataset.pulseKey = ''; oldW.textContent = ''; }
+                                    document.querySelectorAll('video').forEach(function(v){
+                                      try {
+                                        v.style.opacity = '1';
+                                        v.style.visibility = 'visible';
+                                        v.style.transform = 'none';
+                                        if (!window.__pulseUserPaused && v.paused && v.readyState >= 1 && !v.ended) {
+                                          if (!window.__pulseDeviceMuted) v.muted = false;
+                                          var p = v.play();
+                                          if (p && p.catch) p.catch(function(){});
+                                        }
+                                      } catch(e){}
+                                    });
+                                  } catch(e){}
+                                })();
+                                """.trimIndent(),
+                                null,
+                            )
+                            keepAliveTicks++
                         }
                     }
                 }
@@ -817,20 +921,16 @@ fun OriginalYouTubeScreen(
                                         ),
                                     )
 
-                                    val pill = TextView(ctx).apply {
-                                        text = if (localZoomEnabled) "Fit" else "Zoom to fill"
+                                    val zoomBtn = ImageButton(ctx).apply {
+                                        scaleType = ImageView.ScaleType.CENTER_INSIDE
+                                        setImageDrawable(createZoomIconDrawable(localZoomEnabled, density))
                                         contentDescription = if (localZoomEnabled) "Switch video to fit" else "Zoom video to fill screen"
-                                        setTextColor(AndroidColor.WHITE)
-                                        textSize = 12.5f
-                                        gravity = Gravity.CENTER
-                                        minWidth = minTouchPx
-                                        minHeight = minTouchPx
-                                        setPadding(padHPx, padVPx, padHPx, padVPx)
+                                        val iconPad = (12f * density).toInt()
+                                        setPadding(iconPad, iconPad, iconPad, iconPad)
                                         background = GradientDrawable().apply {
-                                            shape = GradientDrawable.RECTANGLE
-                                            cornerRadius = 24f * density
-                                            setColor(AndroidColor.argb(150, 18, 18, 18))
-                                            setStroke((1f * density).toInt().coerceAtLeast(1), AndroidColor.argb(80, 255, 255, 255))
+                                            shape = GradientDrawable.OVAL
+                                            setColor(AndroidColor.argb(140, 18, 18, 18))
+                                            setStroke((1f * density).toInt().coerceAtLeast(1), AndroidColor.argb(72, 255, 255, 255))
                                         }
                                         setOnClickListener {
                                             localZoomEnabled = !localZoomEnabled
@@ -842,19 +942,19 @@ fun OriginalYouTubeScreen(
                                             latestOnToggleZoomToFit?.invoke()
                                         }
                                     }
-                                    val pillParams = FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    val zoomBtnParams = FrameLayout.LayoutParams(
+                                        minTouchPx,
+                                        minTouchPx,
                                         Gravity.TOP or Gravity.END,
                                     ).apply {
                                         topMargin = marginPx
                                         marginEnd = marginPx
                                     }
-                                    wrapper.addView(pill, pillParams)
+                                    wrapper.addView(zoomBtn, zoomBtnParams)
 
                                     customView = wrapper
                                     customVideoChild = view
-                                    customZoomPill = pill
+                                    customZoomButton = zoomBtn
                                     customViewCallback = callback
                                     val decor = activity?.window?.decorView as? FrameLayout
                                     decor?.addView(

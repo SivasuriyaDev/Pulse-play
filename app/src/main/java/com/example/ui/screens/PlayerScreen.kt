@@ -255,7 +255,7 @@ fun PlayerScreen(
 
     Column(
         modifier = modifier
-            .background(Color(0xFF0F0F0F))
+            .background(if (isCompactPip) Color.Black else Color(0xFF0F0F0F))
             .then(
                 if (isCompactPip || !isExpanded) Modifier
                 else Modifier
@@ -484,13 +484,24 @@ fun PlayerScreen(
                     )
                 }
                 item {
-                    YtWatchPill(
-                        icon = if (zoomToFitEnabled) Icons.Rounded.ZoomOutMap else Icons.Rounded.FitScreen,
-                        label = if (zoomToFitEnabled) "Zoom: Fill" else "Zoom to fit",
-                        active = zoomToFitEnabled,
+                    Surface(
                         onClick = { zoomToFitEnabled = !zoomToFitEnabled },
-                        testTag = "player_zoom_fit_pill",
-                    )
+                        shape = CircleShape,
+                        color = if (zoomToFitEnabled) Color.White else Color(0xFF272727),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(36.dp)
+                            .testTag("player_zoom_fit_pill"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (zoomToFitEnabled) Icons.Rounded.ZoomOutMap else Icons.Rounded.FitScreen,
+                                contentDescription = if (zoomToFitEnabled) "Fit video" else "Zoom to fill",
+                                tint = if (zoomToFitEnabled) Color.Black else Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
                 item {
                     YtWatchPill(
@@ -633,8 +644,9 @@ fun PlayerScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color.Black.copy(alpha = 0.48f),
-                                0.40f to Color.Transparent,
+                                0.0f to Color.Black.copy(alpha = 0.24f),
+                                0.26f to Color.Transparent,
+                                0.74f to Color.Transparent,
                                 1.0f to Color.Black.copy(alpha = 0.45f),
                             ),
                         )
@@ -664,68 +676,67 @@ fun PlayerScreen(
                             }
                         },
                 ) {
-                    Row(
+                    IconButton(
+                        onClick = onTogglePlayPause,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .align(Alignment.TopStart)
+                            .testTag("inapp_pip_play_pause"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.56f)),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaybackPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (isPlaybackPaused) "Play" else "Pause",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            onClick = onTogglePlayPause,
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(30.dp)
-                                .testTag("inapp_pip_play_pause"),
+                        IconButton(
+                            onClick = onExpandFromPip,
+                            modifier = Modifier.testTag("inapp_pip_expand"),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f)),
+                            ) {
                                 Icon(
-                                    imageVector = if (isPlaybackPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                    contentDescription = if (isPlaybackPaused) "Play" else "Pause",
+                                    imageVector = Icons.Rounded.OpenInFull,
+                                    contentDescription = "Expand player",
                                     tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(
-                                onClick = onExpandFromPip,
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.65f),
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("inapp_pip_close"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(30.dp)
-                                    .testTag("inapp_pip_expand"),
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f)),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.OpenInFull,
-                                        contentDescription = "Expand player",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            Surface(
-                                onClick = onClose,
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.62f),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(30.dp)
-                                    .testTag("inapp_pip_close"),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = stringResource(R.string.action_close),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp),
+                                )
                             }
                         }
                     }
@@ -737,7 +748,7 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
