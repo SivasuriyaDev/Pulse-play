@@ -116,6 +116,7 @@ data class DerivedFeedData(
     val userStats: UserStats = UserStats(),
     val activeVideo: VideoItem? = null,
     val upNextVideos: List<VideoItem> = emptyList(),
+    val trendingTopics: List<String> = emptyList(),
 )
 
 private data class LocalDbSnapshot(
@@ -206,6 +207,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             categoryFilter = VideoCategory.FOR_YOU,
             subscribedIds = subscribedIds,
             subscribedChannelTitles = subscribedChannelTitles,
+            subscribedChannels = db.subs,
             likedIds = likedIds,
             savedIds = savedIds,
             watchedIds = watchedIds,
@@ -220,6 +222,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             categoryFilter = state.selectedCategory,
             subscribedIds = subscribedIds,
             subscribedChannelTitles = subscribedChannelTitles,
+            subscribedChannels = db.subs,
             likedIds = likedIds,
             savedIds = savedIds,
             watchedIds = watchedIds,
@@ -227,6 +230,11 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             interests = interestMap,
             likedAndWatchedTitles = tasteTitles,
             recentHistory = db.history,
+        )
+
+        val trendingTopics = repository.recommendationEngine.extractTrendingTopics(
+            cached = db.cached,
+            limit = 8,
         )
 
         val homeFeedState = when {
@@ -362,6 +370,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             ),
             activeVideo = activeVideo,
             upNextVideos = upNext,
+            trendingTopics = trendingTopics,
         )
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
@@ -905,6 +914,19 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isSearchOpen = true) }
     }
 
+    fun openTrendingTopic(topic: String) {
+        val clean = topic.trim()
+        if (clean.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                isSearchOpen = true,
+                searchQuery = clean,
+                isSearching = true,
+            )
+        }
+        submitSearch(clean)
+    }
+
     fun closeSearch() {
         searchJob?.cancel()
         suggestJob?.cancel()
@@ -967,7 +989,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                             .getOrDefault(VideoCategory.TRENDING),
                         isShort = e.isShort,
                         durationLabel = e.durationLabel,
-                        recommendationReason = "Live YouTube",
+                        recommendationReason = null,
                         accentHex = e.accentHex,
                         channelInitials = e.channelInitials,
                     )
@@ -1013,7 +1035,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                         .getOrDefault(VideoCategory.TRENDING),
                     isShort = e.isShort,
                     durationLabel = e.durationLabel,
-                    recommendationReason = "Live YouTube",
+                    recommendationReason = null,
                     accentHex = e.accentHex,
                     channelInitials = e.channelInitials,
                 )

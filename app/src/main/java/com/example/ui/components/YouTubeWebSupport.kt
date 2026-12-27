@@ -434,9 +434,7 @@ object YouTubeWebSupport {
             .watch-below-the-player {
               display: none !important;
             }
-            #player-container-id,
-            #player,
-            .player-container {
+            #player-container-id {
               position: fixed !important;
               inset: 0 !important;
               top: 0 !important;
@@ -446,20 +444,60 @@ object YouTubeWebSupport {
               width: 100% !important;
               height: 100% !important;
               max-height: 100% !important;
+              min-height: 100% !important;
+              margin: 0 !important;
+              padding: 0 !important;
               z-index: 9999 !important;
               background: #000000 !important;
+              visibility: visible !important;
+              opacity: 1 !important;
             }
+            .player-container,
+            #player,
+            .player-size,
+            ytm-player,
             #movie_player,
-            .html5-video-player {
+            .html5-video-player,
+            .html5-video-container {
+              display: block !important;
+              position: relative !important;
+              top: 0 !important;
+              left: 0 !important;
+              right: auto !important;
+              bottom: auto !important;
               width: 100% !important;
               height: 100% !important;
+              max-height: 100% !important;
+              min-height: 0 !important;
+              padding: 0 !important;
+              margin: 0 !important;
+              background: transparent !important;
+              visibility: visible !important;
+              opacity: 1 !important;
             }
             video.html5-main-video,
             video {
+              display: block !important;
+              position: absolute !important;
+              top: 0 !important;
+              left: 0 !important;
+              right: 0 !important;
+              bottom: 0 !important;
               width: 100% !important;
               height: 100% !important;
-              object-fit: cover !important;
+              max-width: 100% !important;
+              max-height: 100% !important;
+              transform: none !important;
+              object-fit: contain !important;
+              visibility: visible !important;
+              opacity: 1 !important;
+              background: transparent !important;
             }
+            #player-control-overlay,
+            ytm-custom-control,
+            .player-controls-background,
+            .player-controls-content,
+            .ytp-cued-thumbnail-overlay,
             .ytp-chrome-top,
             .ytp-chrome-bottom,
             .ytp-watermark,

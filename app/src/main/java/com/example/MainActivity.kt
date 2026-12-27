@@ -170,12 +170,15 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val isPaused = viewModel.uiState.value.isPlaybackPaused
             runCatching {
-                enterPictureInPictureMode(
+                val entered = enterPictureInPictureMode(
                     buildPipParams(
                         autoEnter = viewModel.uiState.value.autoPipEnabled,
                         isPaused = isPaused,
                     ),
                 )
+                if (entered) {
+                    isInPipModeState.value = true
+                }
             }
         }
     }
@@ -214,7 +217,7 @@ class MainActivity : ComponentActivity() {
             .setActions(listOf(playPauseAction, nextAction))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
-            builder.setSeamlessResizeEnabled(true)
+            builder.setSeamlessResizeEnabled(false)
         }
         return builder.build()
     }

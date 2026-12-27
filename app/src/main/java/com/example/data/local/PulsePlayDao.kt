@@ -21,6 +21,9 @@ interface PulsePlayDao {
     @Query("SELECT * FROM cached_videos WHERE videoId = :videoId LIMIT 1")
     suspend fun getCachedVideo(videoId: String): CachedVideoEntity?
 
+    @Query("SELECT * FROM cached_videos ORDER BY publishedAtMillis DESC LIMIT 120")
+    suspend fun getCachedVideosSnapshot(): List<CachedVideoEntity>
+
     // Watch history
     @Query("SELECT * FROM watch_history ORDER BY watchedAtMillis DESC LIMIT 60")
     fun observeWatchHistory(): Flow<List<WatchHistoryEntity>>

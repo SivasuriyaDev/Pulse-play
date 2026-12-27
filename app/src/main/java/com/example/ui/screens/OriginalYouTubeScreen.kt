@@ -161,14 +161,14 @@ fun OriginalYouTubeScreen(
             disableInlinePreviews = !autoplayAllowed,
             autoUnmute = autoUnmute,
             compactPipMode = compactPipMode,
-            allowBackgroundPlay = allowBackgroundPlay,
+            allowBackgroundPlay = allowBackgroundPlay || compactPipMode,
             enableAdBlock = adBlockerEnabled,
         )
     }
 
-    LaunchedEffect(allowBackgroundPlay, allowAutoPip, webViewRef) {
+    LaunchedEffect(allowBackgroundPlay, allowAutoPip, compactPipMode, webViewRef) {
         (webViewRef as? com.example.ui.components.BackgroundPlayWebView)?.allowBackgroundPlayback =
-            allowBackgroundPlay || allowAutoPip
+            allowBackgroundPlay || allowAutoPip || compactPipMode
     }
 
     fun applyPlaybackStateJs(
@@ -361,13 +361,44 @@ fun OriginalYouTubeScreen(
 
     var lastCleanedUrl by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(cleanupJs, compactPipMode) {
+    LaunchedEffect(cleanupJs, compactPipMode, desiredPaused) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!isSignInUrl(wv.url ?: currentUrl)) {
             runCatching {
                 wv.evaluateJavascript(cleanupJs, null)
-                if (compactPipMode && !isOccluded) {
+                if (!isOccluded) {
                     wv.onResume()
+                    val shouldResumeInPip = compactPipMode && desiredPaused != true
+                    val refreshJs = """
+                        (function(){
+                          try {
+                            window.dispatchEvent(new Event('resize'));
+                            if ($shouldResumeInPip) {
+                              document.querySelectorAll('video').forEach(function(v){
+                                try {
+                                  v.style.opacity = '1';
+                                  v.style.visibility = 'visible';
+                                  if (v.paused && v.readyState > 0) {
+                                    if (!window.__pulseDeviceMuted) v.muted = false;
+                                    var p = v.play();
+                                    if (p && p.catch) p.catch(function(){});
+                                  }
+                                } catch(e){}
+                              });
+                            }
+                          } catch(e){}
+                        })();
+                    """.trimIndent()
+                    wv.evaluateJavascript(refreshJs, null)
+                    if (compactPipMode) {
+                        kotlinx.coroutines.delay(260)
+                        val activeWv = webViewRef
+                        if (activeWv === wv && activeWv.isAttachedToWindow) {
+                            activeWv.onResume()
+                            activeWv.evaluateJavascript(cleanupJs, null)
+                            activeWv.evaluateJavascript(refreshJs, null)
+                        }
+                    }
                 }
             }
         }
@@ -400,12 +431,15 @@ fun OriginalYouTubeScreen(
                             )
                         }
                     }
+                }
+                Lifecycle.Event.ON_STOP -> {
                     val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                         activity?.isInPictureInPictureMode == true
                     if (!inPip && !latestCompactPip && !latestBackgroundPlay && !latestAutoPip) {
                         runCatching { wv.onPause() }
                     }
                 }
+                Lifecycle.Event.ON_START,
                 Lifecycle.Event.ON_RESUME -> {
                     if (!latestOccluded) {
                         runCatching { wv.onResume() }
@@ -458,7 +492,7 @@ fun OriginalYouTubeScreen(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         com.example.ui.components.BackgroundPlayWebView(ctx).apply {
-                            allowBackgroundPlayback = latestBackgroundPlay || latestAutoPip
+                            allowBackgroundPlayback = latestBackgroundPlay || latestAutoPip || latestCompactPip
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,

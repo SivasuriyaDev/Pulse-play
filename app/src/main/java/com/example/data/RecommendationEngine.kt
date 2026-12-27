@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.data.local.CachedVideoEntity
+import com.example.data.local.SubscriptionEntity
 import com.example.data.local.UserInterestEntity
 import com.example.data.local.WatchHistoryEntity
 import com.example.model.VideoCategory
@@ -16,7 +17,12 @@ class RecommendationEngine {
         "when", "where", "how", "why", "into", "over", "just", "more", "than", "they",
         "will", "have", "been", "were", "made", "make", "best", "new", "video", "full",
         "official", "audio", "lyric", "lyrics", "shorts", "short", "part", "episode",
-        "2024", "2025", "2026", "hd", "4k", "live", "watch", "today", "latest",
+        "2024", "2025", "2026", "2027", "hd", "4k", "live", "watch", "today", "latest",
+        "youtube", "channel", "ft", "feat", "vs", "top", "big", "day", "one", "out",
+        "all", "now", "you", "are", "was", "not", "can", "get", "our", "who", "her",
+        "his", "its", "like", "very", "free", "real", "first", "time", "only", "must",
+        "most", "ever", "here", "there", "some", "also", "back", "after", "good",
+        "song", "songs", "status", "whatsapp", "trending", "viral",
     )
 
     fun buildRankedFeed(
@@ -24,6 +30,7 @@ class RecommendationEngine {
         categoryFilter: VideoCategory,
         subscribedIds: Set<String>,
         subscribedChannelTitles: Set<String> = emptySet(),
+        subscribedChannels: List<SubscriptionEntity> = emptyList(),
         likedIds: Set<String>,
         savedIds: Set<String>,
         watchedIds: Set<String>,
@@ -33,9 +40,41 @@ class RecommendationEngine {
         recentHistory: List<WatchHistoryEntity> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
     ): List<VideoItem> {
-        val subscribedTitleKeys = subscribedChannelTitles.map { normalizeChannelKey(it) }
+        val allSubTitles = subscribedChannelTitles + subscribedChannels.map { it.channelTitle }
+        val subscribedTitleKeys = allSubTitles.map { normalizeChannelKey(it) }
             .filter { it.isNotEmpty() }
             .toSet()
+
+        // Infer content-type profile (dominant categories + niche topic tokens) from subscribed channels
+        val subCategoryWeights = mutableMapOf<VideoCategory, Float>()
+        val subTopicFrequency = mutableMapOf<String, Int>()
+        subscribedChannels.forEach { sub ->
+            val cat = safeCategory(sub.categoryName)
+            if (cat != VideoCategory.FOR_YOU && cat != VideoCategory.TRENDING) {
+                subCategoryWeights[cat] = (subCategoryWeights[cat] ?: 0f) + 2.5f
+            }
+            extractKeywords(listOf(sub.channelTitle)).forEach { tok ->
+                subTopicFrequency[tok] = (subTopicFrequency[tok] ?: 0) + 1
+            }
+        }
+        val subscribedUploads = cached.filter { entity ->
+            val chKey = normalizeChannelKey(entity.channelTitle)
+            entity.channelId in subscribedIds || (chKey.isNotEmpty() && chKey in subscribedTitleKeys)
+        }
+        subscribedUploads.forEach { upload ->
+            val cat = safeCategory(upload.categoryName)
+            if (cat != VideoCategory.FOR_YOU && cat != VideoCategory.TRENDING) {
+                subCategoryWeights[cat] = (subCategoryWeights[cat] ?: 0f) + 1.4f
+            }
+            extractKeywords(listOf(upload.title)).forEach { tok ->
+                subTopicFrequency[tok] = (subTopicFrequency[tok] ?: 0) + 1
+            }
+        }
+        val subContentKeywords: Map<String, Float> = subTopicFrequency
+            .entries
+            .sortedByDescending { it.value }
+            .take(40)
+            .associate { (k, v) -> k to (1.0f + (v - 1).coerceAtMost(4) * 0.45f) }
 
         val recentHistoryTokens = recentHistory.take(16).mapIndexed { index, entry ->
             val recencyWeight = ((16 - index).toFloat() / 16f).coerceIn(0.25f, 1.0f)
@@ -78,52 +117,62 @@ class RecommendationEngine {
             val interest = interests[cat.name]
 
             val videoTokens = extractKeywords(listOf(entity.title))
-            var bestHistoryTitle: String? = null
             var bestHistoryWeight = 0f
-            for ((historyTitle, historyTokens, weight) in recentHistoryTokens) {
+            for ((_, historyTokens, weight) in recentHistoryTokens) {
                 val overlapCount = videoTokens.count { it in historyTokens }
                 val weightedOverlap = overlapCount * weight
                 if (overlapCount >= 1 && weightedOverlap > bestHistoryWeight) {
                     bestHistoryWeight = weightedOverlap
-                    bestHistoryTitle = historyTitle
                 }
             }
 
+            // Subscribed channel content-type affinity (category + recurring upload keywords)
+            val subCatMatchBoost = if (!isSub) {
+                (subCategoryWeights[cat] ?: 0f).coerceAtMost(5.5f)
+            } else {
+                0f
+            }
+            val subTopicBoost = if (!isSub && subContentKeywords.isNotEmpty()) {
+                videoTokens.sumOf { (subContentKeywords[it] ?: 0f).toDouble() }
+                    .toFloat()
+                    .coerceAtMost(5.8f)
+            } else {
+                0f
+            }
+
             val categoryScore = (interest?.affinityScore ?: 0f).coerceIn(-5f, 12f)
-            val subBoost = if (isSub) 6.5f else 0f
-            val watchedChannelBoost = if (isFromWatchedChannel) 4.0f else 0f
+            val subBoost = if (isSub) 7.0f else 0f
+            val watchedChannelBoost = if (isFromWatchedChannel) 3.8f else 0f
             val tokenHits = videoTokens.count { it in tasteTokens }
-            val keywordBoost = (tokenHits * 1.45f + bestHistoryWeight * 1.6f).coerceAtMost(6.5f)
+            val keywordBoost = (tokenHits * 1.4f + bestHistoryWeight * 1.5f).coerceAtMost(6.5f)
             val popularityScore = if (entity.viewCount > 0L) {
-                (ln(entity.viewCount.toDouble() + 1.0) * 0.35).toFloat().coerceAtMost(5.0f)
+                (ln(entity.viewCount.toDouble() + 1.0) * 0.35).toFloat().coerceAtMost(5.2f)
             } else {
                 1.8f
             }
             val ageHours = ((nowMillis - entity.publishedAtMillis).coerceAtLeast(0L) / 3_600_000.0)
-            val freshnessScore = (4.5 / (1.0 + ageHours / 48.0)).toFloat()
+            val freshnessScore = (4.6 / (1.0 + ageHours / 48.0)).toFloat()
+            val trendingBoost = if (cat == VideoCategory.TRENDING && entity.viewCount >= 500_000L && ageHours <= 120.0) {
+                2.4f
+            } else if (entity.viewCount >= 1_500_000L && ageHours <= 96.0) {
+                2.0f
+            } else {
+                0f
+            }
             val watchedPenalty = if (isWatched && categoryFilter == VideoCategory.FOR_YOU) -8.5f else 0f
 
             val finalScore = when (categoryFilter) {
-                VideoCategory.TRENDING -> popularityScore * 1.8f + freshnessScore * 1.4f
+                VideoCategory.TRENDING -> popularityScore * 1.9f + freshnessScore * 1.5f + trendingBoost
                 else -> categoryScore +
                     subBoost +
+                    subCatMatchBoost +
+                    subTopicBoost +
                     watchedChannelBoost +
                     keywordBoost +
                     popularityScore +
                     freshnessScore +
+                    trendingBoost +
                     watchedPenalty
-            }
-
-            val reason = when {
-                categoryFilter == VideoCategory.TRENDING && entity.viewCount >= 1_000_000L -> "Trending now"
-                isSub -> "From your subscription"
-                isFromWatchedChannel -> "More from ${entity.channelTitle}"
-                bestHistoryTitle != null -> "Because you watched ${compactTitle(bestHistoryTitle)}"
-                (interest?.affinityScore ?: 0f) >= 2.0f -> "Because you watch ${cat.label}"
-                tokenHits >= 1 -> "Matches your watch history"
-                ageHours <= 36.0 -> "Fresh upload"
-                entity.viewCount >= 500_000L -> "Popular pick"
-                else -> "Top pick for you"
             }
 
             val historyEntry = historyByVideoId[entity.videoId]
@@ -141,7 +190,7 @@ class RecommendationEngine {
                 isShort = entity.isShort,
                 durationLabel = entity.durationLabel,
                 recommendationScore = finalScore,
-                recommendationReason = reason,
+                recommendationReason = null,
                 isLiked = isLiked,
                 isSavedLater = isSaved,
                 isSubscribed = isSub,
@@ -154,7 +203,190 @@ class RecommendationEngine {
             )
         }.sortedByDescending { it.recommendationScore }
 
-        return enforceChannelDiversity(scored)
+        return if (categoryFilter == VideoCategory.FOR_YOU) {
+            blendForYouWithTrending(enforceChannelDiversity(scored))
+        } else {
+            enforceChannelDiversity(scored)
+        }
+    }
+
+    /**
+     * Generates YouTube discovery search queries matching the content types (categories &
+     * dominant topics) of the user's subscribed channels so Home suggests similar creators.
+     */
+    fun buildContentTypeQueries(
+        subscriptions: List<SubscriptionEntity>,
+        cached: List<CachedVideoEntity>,
+        limit: Int = 4,
+    ): List<String> {
+        if (subscriptions.isEmpty()) return emptyList()
+        val subIds = subscriptions.map { it.channelId }.toSet()
+        val subKeys = subscriptions.map { normalizeChannelKey(it.channelTitle) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        val catCounts = mutableMapOf<VideoCategory, Int>()
+        val tokenCounts = mutableMapOf<String, Int>()
+
+        subscriptions.forEach { sub ->
+            val cat = safeCategory(sub.categoryName)
+            if (cat != VideoCategory.FOR_YOU && cat != VideoCategory.TRENDING) {
+                catCounts[cat] = (catCounts[cat] ?: 0) + 2
+            }
+        }
+        cached.filter { entity ->
+            val key = normalizeChannelKey(entity.channelTitle)
+            entity.channelId in subIds || (key.isNotEmpty() && key in subKeys)
+        }.forEach { upload ->
+            val cat = safeCategory(upload.categoryName)
+            if (cat != VideoCategory.FOR_YOU && cat != VideoCategory.TRENDING) {
+                catCounts[cat] = (catCounts[cat] ?: 0) + 1
+            }
+            extractKeywords(listOf(upload.title)).forEach { token ->
+                tokenCounts[token] = (tokenCounts[token] ?: 0) + 1
+            }
+        }
+
+        val queries = linkedSetOf<String>()
+        // Top recurring content-type topics from subscribed channels
+        val topTokens = tokenCounts.entries
+            .filter { it.value >= 2 }
+            .sortedByDescending { it.value }
+            .map { it.key }
+        if (topTokens.size >= 2) {
+            queries.add("${topTokens[0]} ${topTokens[1]}")
+        }
+        topTokens.take(limit).forEach { tok ->
+            if (queries.size < limit) queries.add("$tok latest")
+        }
+
+        // Category-level discovery queries for subscribed niches
+        catCounts.entries
+            .sortedByDescending { it.value }
+            .forEach { (cat, _) ->
+                if (queries.size < limit) {
+                    queries.add("${cat.label.lowercase(Locale.US)} trending videos")
+                }
+            }
+
+        return queries.take(limit)
+    }
+
+    /**
+     * Infers the dominant content-type [VideoCategory] for a channel from its recent uploads.
+     */
+    fun inferChannelCategory(
+        uploads: List<CachedVideoEntity>,
+        fallback: VideoCategory = VideoCategory.TRENDING,
+    ): VideoCategory {
+        if (uploads.isEmpty()) return fallback
+        val counts = mutableMapOf<VideoCategory, Int>()
+        uploads.forEach { upload ->
+            val cat = safeCategory(upload.categoryName)
+            if (cat != VideoCategory.FOR_YOU && cat != VideoCategory.TRENDING) {
+                counts[cat] = (counts[cat] ?: 0) + 1
+            }
+        }
+        return counts.maxByOrNull { it.value }?.key ?: fallback
+    }
+
+    /**
+     * Extracts clean, real trending topic labels from high-view/fresh cached videos.
+     */
+    fun extractTrendingTopics(
+        cached: List<CachedVideoEntity>,
+        limit: Int = 8,
+    ): List<String> {
+        if (cached.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        val scoredPool = cached
+            .sortedByDescending { entity ->
+                val views = ln(entity.viewCount.toDouble() + 1.0)
+                val ageHours = ((now - entity.publishedAtMillis).coerceAtLeast(0L) / 3_600_000.0)
+                val fresh = 3.0 / (1.0 + ageHours / 48.0)
+                views + fresh
+            }
+            .take(40)
+
+        val freq = mutableMapOf<String, Double>()
+        scoredPool.forEachIndexed { idx, entity ->
+            val weight = (1.5 - idx * 0.025).coerceAtLeast(0.4)
+            val seenInTitle = mutableSetOf<String>()
+            entity.title
+                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+                .split(Regex("\\s+"))
+                .forEach { raw ->
+                    val word = raw.trim()
+                    val lower = word.lowercase(Locale.US)
+                    if (word.length in 3..16 && lower !in stopWords && !lower.all { it.isDigit() }) {
+                        if (seenInTitle.add(lower)) {
+                            freq[lower] = (freq[lower] ?: 0.0) + weight
+                        }
+                    }
+                }
+        }
+
+        val topics = linkedSetOf<String>()
+        freq.entries
+            .sortedByDescending { it.value }
+            .forEach { (word, score) ->
+                if (topics.size < limit && score >= 1.2) {
+                    topics.add(word.replaceFirstChar { it.uppercaseChar() })
+                }
+            }
+
+        // Fill remaining slots with active trending categories present in the pool
+        if (topics.size < limit) {
+            scoredPool
+                .map { safeCategory(it.categoryName) }
+                .filter { it != VideoCategory.FOR_YOU && it != VideoCategory.TRENDING }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .forEach { (cat, _) ->
+                    if (topics.size < limit) topics.add(cat.label)
+                }
+        }
+        return topics.take(limit)
+    }
+
+    /**
+     * Interleaves high-velocity trending picks cleanly into the personalized feed so the
+     * user always sees fresh trending topics alongside subscribed-niche recommendations.
+     */
+    private fun blendForYouWithTrending(ranked: List<VideoItem>): List<VideoItem> {
+        if (ranked.size < 8) return ranked
+        val trendingPool = ranked
+            .filter { it.category == VideoCategory.TRENDING || it.viewCount >= 1_000_000L }
+            .sortedByDescending { it.viewCount }
+            .toMutableList()
+        if (trendingPool.isEmpty()) return ranked
+
+        val result = mutableListOf<VideoItem>()
+        val used = mutableSetOf<String>()
+        val primaryQueue = ranked.toMutableList()
+
+        var index = 0
+        while (primaryQueue.isNotEmpty() || trendingPool.isNotEmpty()) {
+            val pickTrending = index > 0 && index % 4 == 3
+            val chosen = if (pickTrending) {
+                trendingPool.firstOrNull { it.videoId !in used }
+                    ?.also { trendingPool.remove(it) }
+            } else {
+                primaryQueue.firstOrNull { it.videoId !in used }
+                    ?.also { primaryQueue.remove(it) }
+            } ?: primaryQueue.firstOrNull { it.videoId !in used }
+                ?.also { primaryQueue.remove(it) }
+                ?: trendingPool.firstOrNull { it.videoId !in used }
+                    ?.also { trendingPool.remove(it) }
+            if (chosen == null) break
+            if (used.add(chosen.videoId)) {
+                result.add(chosen)
+            }
+            index++
+        }
+        return result
     }
 
     fun buildSearchQueriesFromHistory(

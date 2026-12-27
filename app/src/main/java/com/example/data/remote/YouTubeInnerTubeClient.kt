@@ -403,23 +403,20 @@ class YouTubeInnerTubeClient(
         val q = query.lowercase(Locale.US)
         return when {
             q.contains("tamil") || q.contains("kollywood") -> VideoCategory.TAMIL
-            q.contains("song") || q.contains("music") || q.contains("audio") -> VideoCategory.MUSIC
-            q.contains("code") || q.contains("python") || q.contains("kotlin") -> VideoCategory.CODING
-            q.contains("game") || q.contains("gaming") || q.contains("gta") -> VideoCategory.GAMING
-            q.contains("tech") || q.contains("phone") || q.contains("review") -> VideoCategory.TECH
-            q.contains("cook") || q.contains("recipe") || q.contains("food") -> VideoCategory.COOKING
+            q.contains("song") || q.contains("music") || q.contains("audio") || q.contains("album") -> VideoCategory.MUSIC
+            q.contains("code") || q.contains("coding") || q.contains("python") || q.contains("kotlin") || q.contains("programming") || q.contains("android") -> VideoCategory.CODING
+            q.contains("game") || q.contains("gaming") || q.contains("gta") || q.contains("valorant") || q.contains("minecraft") || q.contains("bgmi") -> VideoCategory.GAMING
+            q.contains("tech") || q.contains("phone") || q.contains("review") || q.contains("laptop") || q.contains("unboxing") || q.contains("gadget") -> VideoCategory.TECH
+            q.contains("science") || q.contains("space") || q.contains("physics") || q.contains("isro") || q.contains("nasa") -> VideoCategory.SCIENCE
+            q.contains("movie") || q.contains("trailer") || q.contains("cinema") || q.contains("teaser") -> VideoCategory.CINEMA
+            q.contains("cook") || q.contains("recipe") || q.contains("food") || q.contains("biryani") -> VideoCategory.COOKING
+            q.contains("travel") || q.contains("vlog") || q.contains("tour") || q.contains("trip") -> VideoCategory.TRAVEL
             else -> VideoCategory.TRENDING
         }
     }
 
     private fun inferCategoryFromTitle(title: String, fallback: VideoCategory): VideoCategory {
-        val t = title.lowercase(Locale.US)
-        return when {
-            t.contains("tamil") || t.contains("kollywood") -> VideoCategory.TAMIL
-            t.contains("official video") || t.contains("lyric video") || t.contains("song") -> VideoCategory.MUSIC
-            t.contains("trailer") -> VideoCategory.CINEMA
-            t.contains("recipe") || t.contains("cooking") -> VideoCategory.COOKING
-            else -> fallback
-        }
+        val inferred = inferCategoryFromQuery(title)
+        return if (inferred != VideoCategory.TRENDING) inferred else fallback
     }
 }

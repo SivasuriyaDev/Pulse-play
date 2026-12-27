@@ -24,7 +24,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.Explore
@@ -97,11 +97,13 @@ fun HomeScreen(
     shortsPreview: List<VideoItem>,
     watchedCount: Int = 0,
     subscribedChannels: List<ChannelInfo> = emptyList(),
+    trendingTopics: List<String> = emptyList(),
     youtubeWebUrl: String?,
     onConsumeWebUrl: () -> Unit,
     onToggleHomeMode: (HomeMode) -> Unit,
     onOpenExplore: () -> Unit,
     onOpenSearch: () -> Unit = {},
+    onSelectTrendingTopic: (String) -> Unit = {},
     onOpenSubscribedChannel: (String) -> Unit = {},
     onSelectCategory: (VideoCategory) -> Unit,
     onRefresh: () -> Unit,
@@ -252,21 +254,20 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    PersonalizationHeader(
-                                        watchedCount = watchedCount,
+                                    HomeDiscoveryHeader(
                                         subscribedChannels = subscribedChannels,
+                                        trendingTopics = trendingTopics,
                                         isRefreshing = isRefreshing,
                                         onRefresh = onRefresh,
-                                        onOpenSearch = onOpenSearch,
                                         onSwitchToWeb = { onToggleHomeMode(HomeMode.YOUTUBE_WEB) },
                                         onOpenSubscribedChannel = onOpenSubscribedChannel,
+                                        onSelectTrendingTopic = onSelectTrendingTopic,
                                     )
                                 }
 
                                 items(topBatch, key = { it.videoId }) { video ->
                                     YouTubeStyleVideoCard(
                                         video = video,
-                                        showReasonBadge = true,
                                         onPlay = { onPlayVideo(video) },
                                         onToggleLike = { onToggleLike(video) },
                                         onToggleSave = { onToggleSave(video) },
@@ -293,7 +294,6 @@ fun HomeScreen(
                                 items(remainingBatch, key = { it.videoId }) { video ->
                                     YouTubeStyleVideoCard(
                                         video = video,
-                                        showReasonBadge = true,
                                         onPlay = { onPlayVideo(video) },
                                         onToggleLike = { onToggleLike(video) },
                                         onToggleSave = { onToggleSave(video) },
@@ -354,119 +354,129 @@ fun HomeScreen(
 }
 
 @Composable
-private fun PersonalizationHeader(
-    watchedCount: Int,
+private fun HomeDiscoveryHeader(
     subscribedChannels: List<ChannelInfo>,
+    trendingTopics: List<String>,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
-    onOpenSearch: () -> Unit,
     onSwitchToWeb: () -> Unit,
     onOpenSubscribedChannel: (String) -> Unit,
+    onSelectTrendingTopic: (String) -> Unit,
 ) {
-    val subCount = subscribedChannels.size
-    val subtitle = when {
-        watchedCount > 0 && subCount > 0 ->
-            "Based on $watchedCount watched & $subCount app subscriptions"
-        subCount > 0 ->
-            "Fresh picks from your $subCount app subscriptions"
-        watchedCount > 0 ->
-            "Recommended from your $watchedCount watched videos"
-        else ->
-            "Watch videos or subscribe to tailor your Home feed"
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .testTag("home_personalization_banner"),
-        ) {
+        if (trendingTopics.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
+                        imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (watchedCount > 0 || subCount > 0) "Your personalized mix" else "Personalize Home",
+                        text = "Trending topics",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                     )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !isRefreshing,
-                    modifier = Modifier.testTag("home_refresh_feed_button"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh personalized feed",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(
-                            onClick = if (watchedCount == 0 && subCount == 0) onOpenSearch else onSwitchToWeb,
-                        )
-                        .testTag("home_mode_switch_button"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isRefreshing,
+                        modifier = Modifier.testTag("home_refresh_feed_button"),
                     ) {
                         Icon(
-                            imageVector = if (watchedCount == 0 && subCount == 0) Icons.Rounded.Search else Icons.Outlined.Language,
-                            contentDescription = null,
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh feed",
                             tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(19.dp),
                         )
-                        Text(
-                            text = if (watchedCount == 0 && subCount == 0) "Search" else "Web",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onSwitchToWeb)
+                            .testTag("home_mode_switch_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Web",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("home_trending_topics_row"),
+            ) {
+                items(trendingTopics, key = { "trend_topic_$it" }) { topic ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onSelectTrendingTopic(topic) }
+                            .testTag("trending_topic_chip_${topic.lowercase().replace(' ', '_')}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = topic,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -642,17 +652,6 @@ fun YouTubeStyleVideoCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (showReasonBadge && !video.recommendationReason.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = video.recommendationReason,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = if (video.isSubscribed) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
             Box {
                 IconButton(

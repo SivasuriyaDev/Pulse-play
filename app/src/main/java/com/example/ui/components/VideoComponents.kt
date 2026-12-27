@@ -177,21 +177,9 @@ fun SpotlightHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-            ) {
-                Text(
-                    text = video.recommendationReason ?: "Featured Pick",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    maxLines = 1,
-                )
-            }
             if (video.durationLabel.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -337,24 +325,6 @@ fun VideoFeedCard(
                         ),
                     ),
             )
-            // Recommendation reason chip
-            video.recommendationReason?.let { reason ->
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.62f),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp),
-                ) {
-                    Text(
-                        text = reason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        maxLines = 1,
-                    )
-                }
-            }
             if (video.resumePositionSeconds >= 5L) {
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -617,16 +587,6 @@ fun CompactVideoRowCard(
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                 )
-            } else {
-                video.recommendationReason?.let { reason ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = reason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                    )
-                }
             }
         }
     }

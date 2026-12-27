@@ -101,4 +101,18 @@ class ExampleRobolectricTest {
     )
     assertTrue(disabledJs.contains("window.__pulseAdBlockerEnabled = false;"))
   }
+
+  @Test
+  fun `compact pip css keeps inner player transparent and video visible`() {
+    val pipJs = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      compactPipMode = true,
+      allowBackgroundPlay = true,
+    )
+    assertTrue(pipJs.contains(".html5-video-container"))
+    assertTrue(pipJs.contains("object-fit: contain !important;"))
+    assertTrue(pipJs.contains("background: transparent !important;"))
+    assertTrue(pipJs.contains("window.__pulseBackgroundPlay = true;"))
+  }
 }

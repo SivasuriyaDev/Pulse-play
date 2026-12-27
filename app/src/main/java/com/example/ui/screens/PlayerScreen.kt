@@ -237,7 +237,7 @@ fun PlayerScreen(
                 val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    builder.setSeamlessResizeEnabled(true)
+                    builder.setSeamlessResizeEnabled(false)
                 }
                 activity.enterPictureInPictureMode(builder.build())
             }

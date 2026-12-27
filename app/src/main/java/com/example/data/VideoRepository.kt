@@ -147,9 +147,21 @@ class VideoRepository(
                 }
             }
             val recentHistory = dao.getWatchHistorySnapshot()
+            val cachedSnapshot = dao.getCachedVideosSnapshot()
             val historyQueries = recommendationEngine.buildSearchQueriesFromHistory(recentHistory, limit = 4)
+            val contentTypeQueries = recommendationEngine.buildContentTypeQueries(
+                subscriptions = subscribedEntities,
+                cached = cachedSnapshot,
+                limit = 4,
+            ).filterNot { q -> historyQueries.any { it.equals(q, ignoreCase = true) } }
             val historySuggestionsDeferred = async {
                 historyQueries.flatMap { query ->
+                    runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
+                        .getOrDefault(emptyList())
+                }
+            }
+            val contentTypeDeferred = async {
+                contentTypeQueries.flatMap { query ->
                     runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
                         .getOrDefault(emptyList())
                 }
@@ -157,6 +169,7 @@ class VideoRepository(
 
             val collected = rssDeferred.await() +
                 subSearchDeferred.await() +
+                contentTypeDeferred.await() +
                 historySuggestionsDeferred.await() +
                 apiDeferred.await() +
                 innerTubeDeferred.await()
@@ -209,6 +222,12 @@ class VideoRepository(
         }.getOrDefault(emptyList())
         if (uploads.isNotEmpty()) {
             dao.upsertCachedVideos(uploads)
+            val inferredCategory = recommendationEngine.inferChannelCategory(uploads)
+            if (inferredCategory != VideoCategory.TRENDING) {
+                val updatedEntity = entity.copy(categoryName = inferredCategory.name)
+                dao.upsertSubscription(updatedEntity)
+                return@withContext updatedEntity
+            }
         }
         entity
     }

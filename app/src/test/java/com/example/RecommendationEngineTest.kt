@@ -2,10 +2,12 @@ package com.example
 
 import com.example.data.RecommendationEngine
 import com.example.data.local.CachedVideoEntity
+import com.example.data.local.SubscriptionEntity
 import com.example.data.local.WatchHistoryEntity
 import com.example.model.VideoCategory
 import com.example.model.VideoSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,7 +16,7 @@ class RecommendationEngineTest {
     private val engine = RecommendationEngine()
 
     @Test
-    fun `for you feed prioritizes subscribed channels and watch history matches`() {
+    fun `for you feed prioritizes subscribed channels, their content type, and omits reason text`() {
         val now = 1_750_000_000_000L
         val cached = listOf(
             CachedVideoEntity(
@@ -26,7 +28,7 @@ class RecommendationEngineTest {
                 thumbnailUrl = "https://i.ytimg.com/vi/unrelated001/hqdefault.jpg",
                 publishedAtMillis = now - 3_600_000L,
                 viewCount = 50_000L,
-                categoryName = VideoCategory.TRENDING.name,
+                categoryName = VideoCategory.TRAVEL.name,
                 isShort = false,
                 durationLabel = "10:00",
                 sourceName = VideoSource.YOUTUBE_API.name,
@@ -50,6 +52,22 @@ class RecommendationEngineTest {
                 channelInitials = "A2",
             ),
             CachedVideoEntity(
+                videoId = "subniche0004",
+                title = "Smartphone Camera Comparison Test",
+                channelId = "UC_other_tech",
+                channelTitle = "Gadget Lab",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/subniche0004/hqdefault.jpg",
+                publishedAtMillis = now - 7_200_000L,
+                viewCount = 60_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "12:10",
+                sourceName = VideoSource.YOUTUBE_API.name,
+                accentHex = 0xFF445566L,
+                channelInitials = "GL",
+            ),
+            CachedVideoEntity(
                 videoId = "histvid00003",
                 title = "Compose Performance Profiling Guide",
                 channelId = "UC_dev",
@@ -64,6 +82,17 @@ class RecommendationEngineTest {
                 sourceName = VideoSource.YOUTUBE_API.name,
                 accentHex = 0xFF335577L,
                 channelInitials = "KT",
+            ),
+        )
+
+        val subs = listOf(
+            SubscriptionEntity(
+                channelId = "UC_sub1",
+                channelTitle = "A2D Channel",
+                handle = "@a2d",
+                categoryName = VideoCategory.TECH.name,
+                initials = "A2",
+                accentHex = 0xFFFF0000L,
             ),
         )
 
@@ -85,6 +114,7 @@ class RecommendationEngineTest {
             categoryFilter = VideoCategory.FOR_YOU,
             subscribedIds = setOf("UC_sub1"),
             subscribedChannelTitles = setOf("A2D Channel"),
+            subscribedChannels = subs,
             likedIds = emptySet(),
             savedIds = emptySet(),
             watchedIds = setOf("watched00009"),
@@ -95,15 +125,74 @@ class RecommendationEngineTest {
             nowMillis = now,
         )
 
-        assertEquals(3, ranked.size)
-        val subItem = ranked.first { it.videoId == "subvid000002" }
-        val histItem = ranked.first { it.videoId == "histvid00003" }
+        assertEquals(4, ranked.size)
+        val subIdx = ranked.indexOfFirst { it.videoId == "subvid000002" }
+        val subNicheIdx = ranked.indexOfFirst { it.videoId == "subniche0004" }
+        val histIdx = ranked.indexOfFirst { it.videoId == "histvid00003" }
         val unrelatedIdx = ranked.indexOfFirst { it.videoId == "unrelated001" }
 
-        assertEquals("From your subscription", subItem.recommendationReason)
-        assertTrue(histItem.recommendationReason?.startsWith("Because you watched") == true)
-        assertTrue(ranked.indexOf(subItem) < unrelatedIdx)
-        assertTrue(ranked.indexOf(histItem) < unrelatedIdx)
+        assertTrue(ranked.all { it.recommendationReason == null })
+        assertNull(ranked[subIdx].recommendationReason)
+        assertTrue(subIdx < unrelatedIdx)
+        assertTrue(subNicheIdx < unrelatedIdx)
+        assertTrue(histIdx < unrelatedIdx)
+    }
+
+    @Test
+    fun `content type queries and trending topics derive from subscriptions and top videos`() {
+        val now = 1_750_000_000_000L
+        val subs = listOf(
+            SubscriptionEntity(
+                channelId = "UC_sub_tech",
+                channelTitle = "Tech Boss",
+                handle = "@techboss",
+                categoryName = VideoCategory.TECH.name,
+                initials = "TB",
+                accentHex = 0xFF1E88E5L,
+            ),
+        )
+        val cached = listOf(
+            CachedVideoEntity(
+                videoId = "v1",
+                title = "Pixel Review Camera Benchmark",
+                channelId = "UC_sub_tech",
+                channelTitle = "Tech Boss",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/v1/hqdefault.jpg",
+                publishedAtMillis = now - 3_600_000L,
+                viewCount = 900_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "12:00",
+                sourceName = VideoSource.RSS.name,
+                accentHex = 0xFF1E88E5L,
+                channelInitials = "TB",
+            ),
+            CachedVideoEntity(
+                videoId = "v2",
+                title = "Pixel Camera Night Mode Test",
+                channelId = "UC_sub_tech",
+                channelTitle = "Tech Boss",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/v2/hqdefault.jpg",
+                publishedAtMillis = now - 7_200_000L,
+                viewCount = 1_200_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "09:45",
+                sourceName = VideoSource.RSS.name,
+                accentHex = 0xFF1E88E5L,
+                channelInitials = "TB",
+            ),
+        )
+
+        val queries = engine.buildContentTypeQueries(subs, cached, limit = 3)
+        assertTrue(queries.isNotEmpty())
+        assertTrue(queries.any { it.contains("pixel", ignoreCase = true) || it.contains("tech", ignoreCase = true) })
+
+        val topics = engine.extractTrendingTopics(cached, limit = 5)
+        assertTrue(topics.isNotEmpty())
+        assertTrue(topics.any { it.equals("Pixel", ignoreCase = true) || it.equals("Camera", ignoreCase = true) })
     }
 
     @Test

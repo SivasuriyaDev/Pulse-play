@@ -367,11 +367,13 @@ fun PulsePlayApp(
                             shortsPreview = feedData.shortsFeed,
                             watchedCount = feedData.watchHistoryVideos.size,
                             subscribedChannels = feedData.subscribedChannels,
+                            trendingTopics = feedData.trendingTopics,
                             youtubeWebUrl = uiState.youtubeTargetUrl,
                             onConsumeWebUrl = viewModel::consumeYouTubeTargetUrl,
                             onToggleHomeMode = viewModel::setHomeMode,
                             onOpenExplore = { viewModel.setExploreOpen(true) },
                             onOpenSearch = viewModel::openSearch,
+                            onSelectTrendingTopic = viewModel::openTrendingTopic,
                             onOpenSubscribedChannel = { channelId ->
                                 viewModel.selectSubChannel(channelId)
                                 viewModel.selectTab(AppTab.SUBS)
@@ -527,9 +529,9 @@ fun PulsePlayApp(
 
             Surface(
                 modifier = playerContainerModifier,
-                shape = if (isInAppMiniPip) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
-                shadowElevation = if (isInAppMiniPip) 12.dp else 0.dp,
-                border = if (isInAppMiniPip) BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)) else null,
+                shape = RoundedCornerShape(0.dp),
+                shadowElevation = 0.dp,
+                border = if (isInAppMiniPip) BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)) else null,
                 color = Color(0xFF0F0F0F),
             ) {
                 PlayerScreen(
