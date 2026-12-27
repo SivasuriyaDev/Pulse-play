@@ -57,20 +57,14 @@ class PlaybackForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus: Boolean = false
+    private var noisyReceiverRegistered = false
     private var artworkJob: Job? = null
     private var loadedArtworkUrl: String = ""
     private var loadedArtworkBitmap: Bitmap? = null
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
-                PlaybackControlBus.emit(MediaControlAction.PAUSE)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+    private val noisyAudioReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !lastPaused) {
                 PlaybackControlBus.emit(MediaControlAction.PAUSE)
             }
         }
@@ -78,10 +72,19 @@ class PlaybackForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(AudioManager::class.java)
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PulsePlay::BackgroundPlaybackLock")
             ?.apply { setReferenceCounted(false) }
+
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                noisyAudioReceiver,
+                android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        }
 
         mediaSession = MediaSession(this, "PulsePlayMediaSession").apply {
             @Suppress("DEPRECATION")
@@ -174,7 +177,10 @@ class PlaybackForegroundService : Service() {
         artworkJob?.cancel()
         serviceScope.cancel()
         releaseWakeLock()
-        abandonAudioFocus()
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyAudioReceiver) }
+            noisyReceiverRegistered = false
+        }
         runCatching {
             mediaSession?.isActive = false
             mediaSession?.release()
@@ -209,7 +215,6 @@ class PlaybackForegroundService : Service() {
 
     private fun updateMediaSessionAndNotification() {
         if (!lastPaused) {
-            requestMediaAudioFocus()
             acquireWakeLock()
         } else {
             releaseWakeLock()
@@ -373,44 +378,6 @@ class PlaybackForegroundService : Service() {
         }
     }
 
-    private fun requestMediaAudioFocus() {
-        if (hasAudioFocus) return
-        val am = audioManager ?: return
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build(),
-                )
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .build()
-                .also { audioFocusRequest = it }
-            am.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
-        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    }
-
-    private fun abandonAudioFocus() {
-        val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            am.abandonAudioFocus(audioFocusListener)
-        }
-        hasAudioFocus = false
-    }
-
     private fun acquireWakeLock() {
         runCatching {
             if (wakeLock?.isHeld == false) {
@@ -429,7 +396,6 @@ class PlaybackForegroundService : Service() {
 
     private fun stopSelfCleanly() {
         releaseWakeLock()
-        abandonAudioFocus()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

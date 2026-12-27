@@ -1,7 +1,11 @@
 package com.example
 
 import android.content.Context
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.ui.components.YouTubeWebSupport
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,5 +21,84 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
+  }
+
+  @Test
+  fun `ad blocker blocks player ad breaks and ad hosts while allowing playback health`() {
+    YouTubeWebSupport.adBlockerEnabled = true
+
+    assertTrue(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://m.youtube.com/youtubei/v1/player/ad_break?prettyPrint=false"),
+      ),
+    )
+    assertTrue(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://m.youtube.com/get_midroll_info?v=abc123"),
+      ),
+    )
+    assertTrue(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://googleads.g.doubleclick.net/pagead/id"),
+      ),
+    )
+    assertTrue(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://z.moatads.com/yt/viewability"),
+      ),
+    )
+    assertTrue(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://m.youtube.com/watch?v=abc123&adformat=15_2_1"),
+      ),
+    )
+
+    // Playback ABR & watchtime telemetry must stay unblocked to avoid buffering/auto-stop
+    assertFalse(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://m.youtube.com/api/stats/qoe?v=abc123"),
+      ),
+    )
+    assertFalse(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://m.youtube.com/api/stats/playback?v=abc123"),
+      ),
+    )
+    assertFalse(
+      YouTubeWebSupport.shouldBlockRequest(
+        Uri.parse("https://rr1---sn-abc.googlevideo.com/videoplayback?itag=18"),
+      ),
+    )
+  }
+
+  @Test
+  fun `emptyAdResponse returns 204 with CORS allow-origin`() {
+    val resp = YouTubeWebSupport.emptyAdResponse()
+    assertEquals(204, resp.statusCode)
+    assertEquals("*", resp.responseHeaders["Access-Control-Allow-Origin"])
+  }
+
+  @Test
+  fun `cleanup and early ad block js include player ad skipper without hiding player-size`() {
+    val earlyJs = YouTubeWebSupport.buildEarlyAdBlockJs(enabled = true)
+    assertTrue(earlyJs.contains("adPlacements"))
+    assertTrue(earlyJs.contains("ytInitialPlayerResponse"))
+    assertTrue(earlyJs.contains("/youtubei/v1/player/ad_break"))
+
+    val cleanupJs = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      enableAdBlock = true,
+    )
+    assertTrue(cleanupJs.contains("pulseSkipPlayerAd"))
+    assertTrue(cleanupJs.contains("attachPulseAdObserver"))
+    assertFalse("Must never hide .player-size", cleanupJs.contains(".player-size, #player-size"))
+
+    val disabledJs = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      enableAdBlock = false,
+    )
+    assertTrue(disabledJs.contains("window.__pulseAdBlockerEnabled = false;"))
   }
 }

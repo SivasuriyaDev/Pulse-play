@@ -109,6 +109,7 @@ fun OriginalYouTubeScreen(
     seekDeltaSeconds: Int = 0,
     resumeAtSeconds: Long = 0L,
     isAudioMuted: Boolean = false,
+    adBlockerEnabled: Boolean = YouTubeWebSupport.adBlockerEnabled,
     onVideoEnded: (() -> Unit)? = null,
     onPlaybackStateChanged: ((Boolean) -> Unit)? = null,
     onPlaybackProgress: ((positionSeconds: Long, durationSeconds: Long) -> Unit)? = null,
@@ -127,6 +128,7 @@ fun OriginalYouTubeScreen(
     val latestLoop by rememberUpdatedState(loopEnabled)
     val latestResumeAtSeconds by rememberUpdatedState(resumeAtSeconds)
     val latestAudioMuted by rememberUpdatedState(isAudioMuted)
+    val latestAdBlockerEnabled by rememberUpdatedState(adBlockerEnabled)
     val latestOnVideoEnded by rememberUpdatedState(onVideoEnded)
     val latestOnPlaybackStateChanged by rememberUpdatedState(onPlaybackStateChanged)
     val latestOnPlaybackProgress by rememberUpdatedState(onPlaybackProgress)
@@ -152,7 +154,7 @@ fun OriginalYouTubeScreen(
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    val cleanupJs = remember(hidePivotBar, hideTopBar, autoplayAllowed, autoUnmute, compactPipMode, allowBackgroundPlay) {
+    val cleanupJs = remember(hidePivotBar, hideTopBar, autoplayAllowed, autoUnmute, compactPipMode, allowBackgroundPlay, adBlockerEnabled) {
         YouTubeWebSupport.buildCleanupJs(
             hidePivotBar = hidePivotBar,
             hideTopBar = hideTopBar,
@@ -160,6 +162,7 @@ fun OriginalYouTubeScreen(
             autoUnmute = autoUnmute,
             compactPipMode = compactPipMode,
             allowBackgroundPlay = allowBackgroundPlay,
+            enableAdBlock = adBlockerEnabled,
         )
     }
 
@@ -181,6 +184,7 @@ fun OriginalYouTubeScreen(
             (function(){
               window.__pulseResumeTarget = $resumeSeconds;
               window.__pulseDeviceMuted = $deviceMuted;
+              window.__pulseDesiredSpeed = $speed;
               if (!window.__pulseResumeAppliedMap) window.__pulseResumeAppliedMap = {};
               function tryApplyResume(v) {
                 try {
@@ -188,10 +192,12 @@ fun OriginalYouTubeScreen(
                   if (target < 5) return;
                   var isAd = !!document.querySelector('.html5-video-player.ad-showing');
                   if (isAd) return;
-                  var key = (location.pathname + location.search) + '@' + target;
+                  var qs = new URLSearchParams(location.search || '');
+                  var vid = qs.get('v') || location.pathname;
+                  var key = vid + '@' + target;
                   if (window.__pulseResumeAppliedMap[key]) return;
                   if (isFinite(v.duration) && v.duration > 10 && target < (v.duration - 6)) {
-                    if (Math.abs((v.currentTime || 0) - target) > 4) {
+                    if ((v.currentTime || 0) < 12 && Math.abs((v.currentTime || 0) - target) > 4) {
                       v.currentTime = target;
                     }
                     window.__pulseResumeAppliedMap[key] = true;
@@ -236,7 +242,7 @@ fun OriginalYouTubeScreen(
                     });
                     v.addEventListener('timeupdate', function() {
                       var now = Date.now();
-                      if (now - (v.__pulseLastReportMs || 0) >= 3000) {
+                      if (now - (v.__pulseLastReportMs || 0) >= 6000) {
                         v.__pulseLastReportMs = now;
                         reportProgress(v);
                       }
@@ -311,8 +317,8 @@ fun OriginalYouTubeScreen(
         if (playPauseTrigger > 0) {
             val js = when (desiredPaused) {
                 true -> "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});"
-                false -> "document.querySelectorAll('video').forEach(function(v){try{v.muted=false;v.play();}catch(e){}});"
-                null -> "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){v.muted=false;v.play();}else{v.pause();}}catch(e){}});"
+                false -> "document.querySelectorAll('video').forEach(function(v){try{if(!window.__pulseDeviceMuted)v.muted=false;v.play();}catch(e){}});"
+                null -> "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){if(!window.__pulseDeviceMuted)v.muted=false;v.play();}else{v.pause();}}catch(e){}});"
             }
             webViewRef?.evaluateJavascript(js, null)
         }
@@ -465,43 +471,46 @@ fun OriginalYouTubeScreen(
                                 autoplayAllowed = autoplayAllowed,
                                 useSoftwareLayer = false,
                             )
-                            if (latestOnVideoEnded != null || latestOnPlaybackStateChanged != null || latestOnPlaybackProgress != null || latestOnWebAudioMuteChanged != null) {
-                                registeredJsInterface = true
-                                addJavascriptInterface(
-                                    object {
-                                        @JavascriptInterface
-                                        fun onEnded() {
-                                            mainHandler.post {
-                                                latestOnVideoEnded?.invoke()
-                                            }
+                            registeredJsInterface = true
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun onEnded() {
+                                        mainHandler.post {
+                                            latestOnVideoEnded?.invoke()
                                         }
+                                    }
 
-                                        @JavascriptInterface
-                                        fun onPlayState(paused: Boolean) {
-                                            mainHandler.post {
-                                                latestOnPlaybackStateChanged?.invoke(paused)
-                                            }
+                                    @JavascriptInterface
+                                    fun onPlayState(paused: Boolean) {
+                                        mainHandler.post {
+                                            latestOnPlaybackStateChanged?.invoke(paused)
                                         }
+                                    }
 
-                                        @JavascriptInterface
-                                        fun onProgress(positionSeconds: Long, durationSeconds: Long) {
-                                            mainHandler.post {
-                                                latestOnPlaybackProgress?.invoke(positionSeconds, durationSeconds)
-                                            }
+                                    @JavascriptInterface
+                                    fun onProgress(positionSeconds: Long, durationSeconds: Long) {
+                                        mainHandler.post {
+                                            latestOnPlaybackProgress?.invoke(positionSeconds, durationSeconds)
                                         }
+                                    }
 
-                                        @JavascriptInterface
-                                        fun onWebMuteChanged(muted: Boolean) {
-                                            mainHandler.post {
-                                                latestOnWebAudioMuteChanged?.invoke(muted)
-                                            }
+                                    @JavascriptInterface
+                                    fun onWebMuteChanged(muted: Boolean) {
+                                        mainHandler.post {
+                                            latestOnWebAudioMuteChanged?.invoke(muted)
                                         }
-                                    },
-                                    "PulseWatchEvents",
-                                )
-                            } else {
-                                registeredJsInterface = false
-                            }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onAdBlocked() {
+                                        mainHandler.post {
+                                            YouTubeWebSupport.recordBlockedAd()
+                                        }
+                                    }
+                                },
+                                "PulseWatchEvents",
+                            )
 
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
@@ -534,6 +543,12 @@ fun OriginalYouTubeScreen(
                                     }
                                     canGoBack = view?.canGoBack() == true
                                     lastCleanedUrl = null
+                                    if (!isSignInUrl(url)) {
+                                        view?.evaluateJavascript(
+                                            YouTubeWebSupport.buildEarlyAdBlockJs(latestAdBlockerEnabled),
+                                            null,
+                                        )
+                                    }
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {

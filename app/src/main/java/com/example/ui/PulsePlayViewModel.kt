@@ -17,6 +17,8 @@ import com.example.model.SubFilter
 import com.example.model.UserStats
 import com.example.model.VideoCategory
 import com.example.model.VideoItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -121,6 +127,17 @@ private data class LocalDbSnapshot(
     val dismissed: List<com.example.data.local.DismissedVideoEntity>,
 )
 
+private data class FeedUiKey(
+    val selectedCategory: VideoCategory,
+    val selectedSubChannelId: String?,
+    val isRefreshing: Boolean,
+    val hasLoadedOnce: Boolean,
+    val errorMessage: String?,
+    val activeVideoId: String?,
+    val activeVideoSnapshot: VideoItem?,
+)
+
+@OptIn(FlowPreview::class)
 class PulsePlayViewModel(application: Application) : AndroidViewModel(application) {
     private val database = PulsePlayDatabase.getInstance(application)
     private val preferences = PreferencesManager(application)
@@ -136,6 +153,20 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     private var suggestJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var watchSuggestJob: Job? = null
+
+    private val feedUiKeyFlow = _uiState
+        .map {
+            FeedUiKey(
+                selectedCategory = it.selectedCategory,
+                selectedSubChannelId = it.selectedSubChannelId,
+                isRefreshing = it.isRefreshing,
+                hasLoadedOnce = it.hasLoadedOnce,
+                errorMessage = it.errorMessage,
+                activeVideoId = it.activeVideoId,
+                activeVideoSnapshot = it.activeVideoSnapshot,
+            )
+        }
+        .distinctUntilChanged()
 
     private val dbSnapshotFlow = combine(
         repository.cachedVideosFlow,
@@ -154,7 +185,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         repository.playlistsFlow,
         repository.playlistRefsFlow,
         repository.searchHistoryFlow,
-        combine(_uiState, preferences.feedAdsBlocked) { state, blocked -> state to blocked },
+        combine(feedUiKeyFlow, preferences.feedAdsBlocked) { state, blocked -> state to blocked },
     ) { db, playlists, playlistRefs, searchHistory, (state, adsBlocked) ->
         val subscribedIds = db.subs.map { it.channelId }.toSet()
         val likedIds = db.saved.filter { it.isLiked }.map { it.videoId }.toSet()
@@ -283,8 +314,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             if (resolved != null && h != null) {
                 resolved.copy(
                     isWatched = true,
-                    resumePositionSeconds = h.resumePositionSeconds,
-                    durationSeconds = h.durationSeconds,
+                    durationSeconds = h.durationSeconds.coerceAtLeast(resolved.durationSeconds),
                 )
             } else {
                 resolved
@@ -333,7 +363,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             activeVideo = activeVideo,
             upNextVideos = upNext,
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DerivedFeedData(),
@@ -390,8 +420,9 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             combine(
                 repository.preferences.feedAdsBlocked,
-                com.example.ui.components.YouTubeWebSupport.sessionBlockedFlow,
+                com.example.ui.components.YouTubeWebSupport.sessionBlockedFlow.sample(3_000L),
             ) { feedBlocked, sessionBlocked -> feedBlocked + sessionBlocked }
+                .distinctUntilChanged()
                 .collect { total ->
                     _uiState.update { it.copy(totalBlockedCount = total) }
                 }
