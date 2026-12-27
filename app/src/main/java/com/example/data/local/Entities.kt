@@ -20,6 +20,7 @@ data class CachedVideoEntity(
     val accentHex: Long,
     val channelInitials: String,
     val cachedAtMillis: Long = System.currentTimeMillis(),
+    val channelAvatarUrl: String = "",
 )
 
 @Entity(tableName = "watch_history")
@@ -55,6 +56,8 @@ data class SubscriptionEntity(
     val initials: String,
     val accentHex: Long,
     val subscribedAtMillis: Long = System.currentTimeMillis(),
+    val avatarUrl: String = "",
+    val lastSeenAtMillis: Long = 0L,
 )
 
 @Entity(tableName = "playlists")

@@ -19,19 +19,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Subscriptions
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -39,7 +44,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,12 +84,22 @@ fun SubscriptionsScreen(
     onAddToPlaylist: (VideoItem) -> Unit,
     onDismissVideo: (VideoItem) -> Unit,
     onAddToQueue: (VideoItem) -> Unit = {},
+    onOpenVideoChannel: (VideoItem) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     isRefreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showAddChannelDialog by remember { mutableStateOf(false) }
+    var showAllChannelsSheet by remember { mutableStateOf(false) }
     var channelInput by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0 && subscribedChannels.isNotEmpty()) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     val selectedChannel = remember(subscribedChannels, selectedChannelId) {
         subscribedChannels.firstOrNull { it.channelId == selectedChannelId }
@@ -169,6 +186,7 @@ fun SubscriptionsScreen(
                 .background(MaterialTheme.colorScheme.background),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("subscriptions_list"),
@@ -249,25 +267,34 @@ fun SubscriptionsScreen(
                                             initials = channel.initials,
                                             accentHex = channel.accentHex,
                                             size = 50.dp,
+                                            avatarUrl = channel.avatarUrl,
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(11.dp)
-                                            .align(Alignment.BottomEnd)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.background)
-                                            .padding(2.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.secondary),
-                                    )
+                                    if (channel.hasNewVideo) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .align(Alignment.BottomEnd)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.background)
+                                                .padding(2.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.secondary)
+                                                .testTag("sub_new_dot_${channel.channelId}"),
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Text(
                                     text = channel.title.substringBefore(" "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSelected) MaterialTheme.colorScheme.secondary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (channel.hasNewVideo || isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = when {
+                                        isSelected -> MaterialTheme.colorScheme.secondary
+                                        channel.hasNewVideo -> MaterialTheme.colorScheme.onBackground
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -279,9 +306,11 @@ fun SubscriptionsScreen(
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectChannelFilter(null) }
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                            .clickable { showAllChannelsSheet = true }
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                            .testTag("subs_all_channels_button"),
                     )
                 }
             }
@@ -307,6 +336,7 @@ fun SubscriptionsScreen(
                                 initials = selectedChannel.initials,
                                 accentHex = selectedChannel.accentHex,
                                 size = 40.dp,
+                                avatarUrl = selectedChannel.avatarUrl,
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -399,6 +429,7 @@ fun SubscriptionsScreen(
                         onAddToPlaylist = { onAddToPlaylist(video) },
                         onAddToQueue = { onAddToQueue(video) },
                         onDismiss = { onDismissVideo(video) },
+                        onOpenChannel = { onOpenVideoChannel(video) },
                     )
                 }
             } else {
@@ -463,5 +494,150 @@ fun SubscriptionsScreen(
                 }
             },
         )
+    }
+
+    if (showAllChannelsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAllChannelsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            text = "All subscriptions",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "${subscribedChannels.size} channels · Ordered by most watched",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selectedChannelId != null) {
+                            TextButton(
+                                onClick = {
+                                    onSelectChannelFilter(null)
+                                    showAllChannelsSheet = false
+                                },
+                            ) {
+                                Text("Show feed")
+                            }
+                        }
+                        IconButton(onClick = { showAllChannelsSheet = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close")
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                ) {
+                    items(
+                        items = subscribedChannels,
+                        key = { "sheet_${it.channelId}" },
+                        contentType = { "all_sub_row" },
+                    ) { channel ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectChannelFilter(channel.channelId)
+                                    showAllChannelsSheet = false
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box {
+                                ChannelAvatar(
+                                    initials = channel.initials,
+                                    accentHex = channel.accentHex,
+                                    size = 44.dp,
+                                    avatarUrl = channel.avatarUrl,
+                                )
+                                if (channel.hasNewVideo) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.secondary),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = channel.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(channel.handle)
+                                        if (channel.newVideoCount > 0) {
+                                            append(" · ${channel.newVideoCount} new")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (channel.hasNewVideo) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showAllChannelsSheet = false
+                                    onOpenChannelPage(channel)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open YouTube channel",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (selectedChannelId == channel.channelId) {
+                                        onSelectChannelFilter(null)
+                                    }
+                                    onToggleSubscribeChannel(channel, true)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Unsubscribe",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

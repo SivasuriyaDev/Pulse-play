@@ -162,4 +162,84 @@ class ExampleRobolectricTest {
     assertTrue(js.contains("tp-yt-iron-overlay-backdrop"))
     assertTrue(js.contains("__pulseUpsellObserver"))
   }
+
+  @Test
+  fun `extractChannelAvatarFromBrowseJson parses metadata, c4Tabbed, and pageHeader avatars`() {
+    val client = com.example.data.remote.YouTubeInnerTubeClient(okhttp3.OkHttpClient())
+
+    val metadataJson = org.json.JSONObject(
+      """
+      {
+        "metadata": {
+          "channelMetadataRenderer": {
+            "avatar": {
+              "thumbnails": [
+                { "url": "//yt3.ggpht.com/small=s48", "width": 48 },
+                { "url": "//yt3.ggpht.com/large=s176", "width": 176 }
+              ]
+            }
+          }
+        }
+      }
+      """.trimIndent(),
+    )
+    assertEquals(
+      "https://yt3.ggpht.com/large=s176",
+      client.extractChannelAvatarFromBrowseJson(metadataJson),
+    )
+
+    val tabbedJson = org.json.JSONObject(
+      """
+      {
+        "header": {
+          "c4TabbedHeaderRenderer": {
+            "avatar": {
+              "thumbnails": [
+                { "url": "https://yt3.ggpht.com/tabbed=s88", "width": 88 }
+              ]
+            }
+          }
+        }
+      }
+      """.trimIndent(),
+    )
+    assertEquals(
+      "https://yt3.ggpht.com/tabbed=s88",
+      client.extractChannelAvatarFromBrowseJson(tabbedJson),
+    )
+
+    val pageHeaderJson = org.json.JSONObject(
+      """
+      {
+        "header": {
+          "pageHeaderRenderer": {
+            "content": {
+              "pageHeaderViewModel": {
+                "image": {
+                  "decoratedAvatarViewModel": {
+                    "avatar": {
+                      "avatarViewModel": {
+                        "image": {
+                          "sources": [
+                            { "url": "//yt3.ggpht.com/ph-small=s72" },
+                            { "url": "//yt3.ggpht.com/ph-large=s160" }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      """.trimIndent(),
+    )
+    assertEquals(
+      "https://yt3.ggpht.com/ph-large=s160",
+      client.extractChannelAvatarFromBrowseJson(pageHeaderJson),
+    )
+  }
 }
+

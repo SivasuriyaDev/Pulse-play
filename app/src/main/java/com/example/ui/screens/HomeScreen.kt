@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -54,10 +56,14 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.CircleShape
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -125,11 +131,33 @@ fun HomeScreen(
     onWatchVideoId: (String) -> Unit = {},
     onOpenShortById: (String?) -> Unit = {},
     onAddToQueue: (VideoItem) -> Unit = {},
+    onOpenVideoChannel: (VideoItem) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
+    onScrollToTopHandled: (shouldRefresh: Boolean) -> Unit = {},
     isWebOccluded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var lastHomeUrl by remember {
         mutableStateOf(YouTubeWebSupport.topicUrlFor(selectedCategory))
+    }
+    val gridState = rememberLazyGridState()
+    val coroutineScope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex >= 2
+        }
+    }
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0 && homeMode == HomeMode.APP_FEED) {
+            val alreadyNearTop = gridState.firstVisibleItemIndex == 0 &&
+                gridState.firstVisibleItemScrollOffset < 80
+            if (!alreadyNearTop) {
+                gridState.animateScrollToItem(0)
+                onScrollToTopHandled(false)
+            } else {
+                onScrollToTopHandled(true)
+            }
+        }
     }
 
     Column(
@@ -258,77 +286,118 @@ fun HomeScreen(
                             val topBatch = remember(videos) { videos.take(3) }
                             val remainingBatch = remember(videos) { videos.drop(3) }
 
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 310.dp else 360.dp),
-                                contentPadding = PaddingValues(bottom = 116.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(20.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                item(
-                                    key = "home_discovery_header",
-                                    span = { GridItemSpan(maxLineSpan) },
-                                    contentType = "discovery_header",
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 310.dp else 360.dp),
+                                    contentPadding = PaddingValues(bottom = 116.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                                    modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    HomeDiscoveryHeader(
-                                        subscribedChannels = subscribedChannels,
-                                        trendingTopics = trendingTopics,
-                                        isRefreshing = isRefreshing,
-                                        onRefresh = onRefresh,
-                                        onSwitchToWeb = { onToggleHomeMode(HomeMode.YOUTUBE_WEB) },
-                                        onOpenSubscribedChannel = onOpenSubscribedChannel,
-                                        onSelectTrendingTopic = onSelectTrendingTopic,
-                                    )
-                                }
-
-                                items(
-                                    items = topBatch,
-                                    key = { it.videoId },
-                                    contentType = { "video_card" },
-                                ) { video ->
-                                    YouTubeStyleVideoCard(
-                                        video = video,
-                                        onPlay = { onPlayVideo(video) },
-                                        onToggleLike = { onToggleLike(video) },
-                                        onToggleSave = { onToggleSave(video) },
-                                        onAddToPlaylist = { onAddToPlaylist(video) },
-                                        onAddToQueue = { onAddToQueue(video) },
-                                        onDismiss = { onDismissVideo(video) },
-                                    )
-                                }
-
-                                if (shortsPreview.isNotEmpty()) {
                                     item(
-                                        key = "home_shorts_shelf",
+                                        key = "home_discovery_header",
                                         span = { GridItemSpan(maxLineSpan) },
-                                        contentType = "shorts_shelf",
+                                        contentType = "discovery_header",
                                     ) {
-                                        YouTubeShortsShelf(
-                                            shorts = shortsPreview.take(10),
-                                            onSelectShort = { item ->
-                                                onOpenShortById(item.videoId)
-                                            },
-                                            onViewAll = {
-                                                shortsPreview.firstOrNull()?.let(onOpenShort)
-                                            },
+                                        HomeDiscoveryHeader(
+                                            subscribedChannels = subscribedChannels,
+                                            trendingTopics = trendingTopics,
+                                            isRefreshing = isRefreshing,
+                                            onRefresh = onRefresh,
+                                            onSwitchToWeb = { onToggleHomeMode(HomeMode.YOUTUBE_WEB) },
+                                            onOpenSubscribedChannel = onOpenSubscribedChannel,
+                                            onSelectTrendingTopic = onSelectTrendingTopic,
+                                        )
+                                    }
+
+                                    items(
+                                        items = topBatch,
+                                        key = { it.videoId },
+                                        contentType = { "video_card" },
+                                    ) { video ->
+                                        YouTubeStyleVideoCard(
+                                            video = video,
+                                            onPlay = { onPlayVideo(video) },
+                                            onToggleLike = { onToggleLike(video) },
+                                            onToggleSave = { onToggleSave(video) },
+                                            onAddToPlaylist = { onAddToPlaylist(video) },
+                                            onAddToQueue = { onAddToQueue(video) },
+                                            onDismiss = { onDismissVideo(video) },
+                                            onOpenChannel = { onOpenVideoChannel(video) },
+                                        )
+                                    }
+
+                                    if (shortsPreview.isNotEmpty()) {
+                                        item(
+                                            key = "home_shorts_shelf",
+                                            span = { GridItemSpan(maxLineSpan) },
+                                            contentType = "shorts_shelf",
+                                        ) {
+                                            YouTubeShortsShelf(
+                                                shorts = shortsPreview.take(10),
+                                                onSelectShort = { item ->
+                                                    onOpenShortById(item.videoId)
+                                                },
+                                                onViewAll = {
+                                                    shortsPreview.firstOrNull()?.let(onOpenShort)
+                                                },
+                                            )
+                                        }
+                                    }
+
+                                    items(
+                                        items = remainingBatch,
+                                        key = { it.videoId },
+                                        contentType = { "video_card" },
+                                    ) { video ->
+                                        YouTubeStyleVideoCard(
+                                            video = video,
+                                            onPlay = { onPlayVideo(video) },
+                                            onToggleLike = { onToggleLike(video) },
+                                            onToggleSave = { onToggleSave(video) },
+                                            onAddToPlaylist = { onAddToPlaylist(video) },
+                                            onAddToQueue = { onAddToQueue(video) },
+                                            onDismiss = { onDismissVideo(video) },
+                                            onOpenChannel = { onOpenVideoChannel(video) },
                                         )
                                     }
                                 }
 
-                                items(
-                                    items = remainingBatch,
-                                    key = { it.videoId },
-                                    contentType = { "video_card" },
-                                ) { video ->
-                                    YouTubeStyleVideoCard(
-                                        video = video,
-                                        onPlay = { onPlayVideo(video) },
-                                        onToggleLike = { onToggleLike(video) },
-                                        onToggleSave = { onToggleSave(video) },
-                                        onAddToPlaylist = { onAddToPlaylist(video) },
-                                        onAddToQueue = { onAddToQueue(video) },
-                                        onDismiss = { onDismissVideo(video) },
-                                    )
+                                if (showScrollToTop) {
+                                    Surface(
+                                        onClick = {
+                                            coroutineScope.launch { gridState.animateScrollToItem(0) }
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
+                                        contentColor = MaterialTheme.colorScheme.background,
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = 10.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("home_scroll_to_top_pill"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = "Back to top",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = "Top",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -555,11 +624,26 @@ private fun HomeDiscoveryHeader(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ChannelAvatar(
-                                initials = channel.initials,
-                                accentHex = channel.accentHex,
-                                size = 24.dp,
-                            )
+                            Box {
+                                ChannelAvatar(
+                                    initials = channel.initials,
+                                    accentHex = channel.accentHex,
+                                    size = 24.dp,
+                                    avatarUrl = channel.avatarUrl,
+                                )
+                                if (channel.hasNewVideo) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .padding(1.5.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.secondary),
+                                    )
+                                }
+                            }
                             Text(
                                 text = channel.title,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -584,6 +668,7 @@ fun YouTubeStyleVideoCard(
     onAddToPlaylist: () -> Unit,
     onDismiss: () -> Unit,
     onAddToQueue: (() -> Unit)? = null,
+    onOpenChannel: (() -> Unit)? = null,
     showReasonBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -692,6 +777,15 @@ fun YouTubeStyleVideoCard(
                 initials = video.channelInitials,
                 accentHex = video.accentHex,
                 size = 38.dp,
+                avatarUrl = video.channelAvatarUrl,
+                modifier = if (onOpenChannel != null) {
+                    Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenChannel)
+                } else {
+                    Modifier
+                },
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {

@@ -46,6 +46,15 @@ class RecommendationEngine {
         val subscribedTitleKeys = allSubTitles.map { normalizeChannelKey(it) }
             .filter { it.isNotEmpty() }
             .toSet()
+        val subAvatarById = subscribedChannels
+            .filter { it.avatarUrl.isNotBlank() }
+            .associate { it.channelId to it.avatarUrl }
+        val subAvatarByKey = subscribedChannels
+            .filter { it.avatarUrl.isNotBlank() }
+            .associate { normalizeChannelKey(it.channelTitle) to it.avatarUrl }
+        val cachedAvatarById = cached
+            .filter { it.channelAvatarUrl.isNotBlank() }
+            .associate { it.channelId to it.channelAvatarUrl }
 
         // Infer content-type profile (dominant categories + niche topic tokens) from subscribed channels
         val subCategoryWeights = mutableMapOf<VideoCategory, Float>()
@@ -224,6 +233,10 @@ class RecommendationEngine {
                 durationSeconds = historyEntry?.durationSeconds ?: 0L,
                 accentHex = entity.accentHex,
                 channelInitials = entity.channelInitials,
+                channelAvatarUrl = entity.channelAvatarUrl
+                    .ifBlank { subAvatarById[entity.channelId].orEmpty() }
+                    .ifBlank { subAvatarByKey[channelKey].orEmpty() }
+                    .ifBlank { cachedAvatarById[entity.channelId].orEmpty() },
                 source = safeSource(entity.sourceName),
             )
         }.sortedByDescending { it.recommendationScore }
@@ -232,6 +245,27 @@ class RecommendationEngine {
             blendForYouWithTrending(enforceChannelDiversity(scored))
         } else {
             enforceChannelDiversity(scored)
+        }
+    }
+
+    /**
+     * Counts genuinely new unwatched videos for a subscribed channel so the Subscriptions
+     * avatar strip and bottom nav bar show the blue dot only when fresh uploads exist.
+     */
+    fun countNewVideosForChannel(
+        subscription: SubscriptionEntity,
+        channelVideos: List<VideoItem>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Int {
+        if (channelVideos.isEmpty()) return 0
+        val defaultWindowMillis = 72L * 3_600_000L
+        return channelVideos.count { video ->
+            if (video.isWatched) return@count false
+            if (subscription.lastSeenAtMillis > 0L) {
+                video.publishedAtMillis > subscription.lastSeenAtMillis
+            } else {
+                (nowMillis - video.publishedAtMillis) <= defaultWindowMillis
+            }
         }
     }
 

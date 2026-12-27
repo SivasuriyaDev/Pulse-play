@@ -391,4 +391,100 @@ class RecommendationEngineTest {
         val hq1 = engine.buildSearchQueriesFromHistory(history, limit = 3, refreshSeed = 1)
         assertTrue(hq0 != hq1)
     }
+
+    @Test
+    fun `countNewVideosForChannel tracks unseen uploads and clears after lastSeenAtMillis`() {
+        val now = 1_750_000_000_000L
+        val cached = listOf(
+            CachedVideoEntity(
+                videoId = "recent_unwatched",
+                title = "Fresh Upload",
+                channelId = "UC_logo",
+                channelTitle = "Logo Channel",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/recent_unwatched/hqdefault.jpg",
+                publishedAtMillis = now - 6L * 3_600_000L,
+                viewCount = 12_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "09:10",
+                sourceName = VideoSource.RSS.name,
+                accentHex = 0xFF1E88E5L,
+                channelInitials = "LC",
+            ),
+            CachedVideoEntity(
+                videoId = "recent_watched",
+                title = "Already Watched Upload",
+                channelId = "UC_logo",
+                channelTitle = "Logo Channel",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/recent_watched/hqdefault.jpg",
+                publishedAtMillis = now - 2L * 3_600_000L,
+                viewCount = 25_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "07:05",
+                sourceName = VideoSource.RSS.name,
+                accentHex = 0xFF1E88E5L,
+                channelInitials = "LC",
+            ),
+            CachedVideoEntity(
+                videoId = "old_unwatched",
+                title = "Older Upload",
+                channelId = "UC_logo",
+                channelTitle = "Logo Channel",
+                description = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/old_unwatched/hqdefault.jpg",
+                publishedAtMillis = now - 120L * 3_600_000L,
+                viewCount = 40_000L,
+                categoryName = VideoCategory.TECH.name,
+                isShort = false,
+                durationLabel = "15:00",
+                sourceName = VideoSource.RSS.name,
+                accentHex = 0xFF1E88E5L,
+                channelInitials = "LC",
+            ),
+        )
+        val expectedAvatar = "https://yt3.ggpht.com/real-channel-logo=s176-c-k-c0x00ffffff-no-rj"
+        val unseenSub = SubscriptionEntity(
+            channelId = "UC_logo",
+            channelTitle = "Logo Channel",
+            handle = "@logochannel",
+            categoryName = VideoCategory.TECH.name,
+            initials = "LC",
+            accentHex = 0xFF1E88E5L,
+            avatarUrl = expectedAvatar,
+            lastSeenAtMillis = 0L,
+        )
+
+        val videos = engine.buildRankedFeed(
+            cached = cached,
+            categoryFilter = VideoCategory.FOR_YOU,
+            subscribedIds = setOf("UC_logo"),
+            subscribedChannelTitles = setOf("Logo Channel"),
+            subscribedChannels = listOf(unseenSub),
+            likedIds = emptySet(),
+            savedIds = emptySet(),
+            watchedIds = setOf("recent_watched"),
+            dismissedIds = emptySet(),
+            interests = emptyMap(),
+            likedAndWatchedTitles = emptyList(),
+            nowMillis = now,
+        )
+
+        // Subscription avatar propagates onto videos missing their own channelAvatarUrl
+        assertTrue(videos.all { it.channelAvatarUrl == expectedAvatar })
+
+        // Default 72h window counts only recent unwatched upload
+        assertEquals(1, engine.countNewVideosForChannel(unseenSub, videos, nowMillis = now))
+
+        // After opening the channel at `now`, new count drops to zero
+        val seenNowSub = unseenSub.copy(lastSeenAtMillis = now)
+        assertEquals(0, engine.countNewVideosForChannel(seenNowSub, videos, nowMillis = now))
+
+        // If channel was seen 10h ago, the 6h-old unwatched upload still counts as new
+        val seenEarlierSub = unseenSub.copy(lastSeenAtMillis = now - 10L * 3_600_000L)
+        assertEquals(1, engine.countNewVideosForChannel(seenEarlierSub, videos, nowMillis = now))
+    }
 }
+

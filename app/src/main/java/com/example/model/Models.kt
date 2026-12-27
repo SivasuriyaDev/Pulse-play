@@ -45,6 +45,9 @@ data class ChannelInfo(
     val initials: String,
     val accentHex: Long,
     val description: String = "",
+    val avatarUrl: String = "",
+    val hasNewVideo: Boolean = false,
+    val newVideoCount: Int = 0,
 )
 
 @Immutable
@@ -71,6 +74,7 @@ data class VideoItem(
     val durationSeconds: Long = 0L,
     val accentHex: Long = 0xFFFF0000,
     val channelInitials: String = "YT",
+    val channelAvatarUrl: String = "",
     val source: VideoSource = VideoSource.RSS,
 ) {
     val watchedProgressFraction: Float

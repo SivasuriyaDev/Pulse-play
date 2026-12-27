@@ -244,7 +244,13 @@ fun PulsePlayApp(
                         NavigationRailItem(
                             selected = selected,
                             onClick = { viewModel.selectTab(tab) },
-                            icon = { YtTabIcon(tab = tab, selected = selected) },
+                            icon = {
+                                YtTabIcon(
+                                    tab = tab,
+                                    selected = selected,
+                                    showDot = tab == AppTab.SUBS && feedData.hasAnyNewSubVideo,
+                                )
+                            },
                             label = { Text(tab.label, maxLines = 1) },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.onBackground,
@@ -341,6 +347,7 @@ fun PulsePlayApp(
                                 YouTubeBottomBar(
                                     selectedTab = uiState.selectedTab,
                                     isDarkOverride = isShortsTab,
+                                    hasNewSubVideos = feedData.hasAnyNewSubVideo,
                                     onSelectTab = viewModel::selectTab,
                                     onTapCreate = { viewModel.setCreateOpen(true) },
                                 )
@@ -394,6 +401,9 @@ fun PulsePlayApp(
                             onWatchVideoId = viewModel::openVideoById,
                             onOpenShortById = viewModel::openShortById,
                             onAddToQueue = viewModel::addToQueue,
+                            onOpenVideoChannel = viewModel::openChannelForVideo,
+                            scrollToTopTrigger = uiState.homeScrollToTopTrigger,
+                            onScrollToTopHandled = viewModel::onHomeScrollToTopHandled,
                             isWebOccluded = isHomeOrShortsOccluded,
                         )
 
@@ -436,6 +446,8 @@ fun PulsePlayApp(
                             onAddToPlaylist = viewModel::openPlaylistPicker,
                             onDismissVideo = viewModel::dismissVideo,
                             onAddToQueue = viewModel::addToQueue,
+                            onOpenVideoChannel = viewModel::openChannelForVideo,
+                            scrollToTopTrigger = uiState.subsScrollToTopTrigger,
                         )
 
                         AppTab.YOU -> LibraryScreen(
@@ -844,6 +856,7 @@ private fun YouTubeTopBar(
 private fun YouTubeBottomBar(
     selectedTab: AppTab,
     isDarkOverride: Boolean = false,
+    hasNewSubVideos: Boolean = false,
     onSelectTab: (AppTab) -> Unit,
     onTapCreate: () -> Unit,
 ) {
@@ -911,6 +924,7 @@ private fun YouTubeBottomBar(
                 selected = selectedTab == AppTab.SUBS,
                 selectedColor = selectedColor,
                 unselectedColor = unselectedColor,
+                showDot = hasNewSubVideos,
                 onClick = { onSelectTab(AppTab.SUBS) },
                 modifier = Modifier.weight(1f),
             )
@@ -932,6 +946,7 @@ private fun YtBottomNavItem(
     selected: Boolean,
     selectedColor: Color,
     unselectedColor: Color,
+    showDot: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -945,7 +960,7 @@ private fun YtBottomNavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        YtTabIcon(tab = tab, selected = selected, tint = color)
+        YtTabIcon(tab = tab, selected = selected, tint = color, showDot = showDot)
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = tab.label,
@@ -964,6 +979,7 @@ private fun YtTabIcon(
     tab: AppTab,
     selected: Boolean,
     tint: Color = MaterialTheme.colorScheme.onBackground,
+    showDot: Boolean = false,
 ) {
     val icon = when (tab) {
         AppTab.HOME -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
@@ -971,10 +987,23 @@ private fun YtTabIcon(
         AppTab.SUBS -> if (selected) Icons.Rounded.Subscriptions else Icons.Outlined.Subscriptions
         AppTab.YOU -> if (selected) Icons.Rounded.Person else Icons.Outlined.Person
     }
-    Icon(
-        imageVector = icon,
-        contentDescription = tab.label,
-        tint = tint,
-        modifier = Modifier.size(24.dp),
-    )
+    Box {
+        Icon(
+            imageVector = icon,
+            contentDescription = tab.label,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
+        )
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .align(Alignment.TopEnd)
+                    .offset(x = 2.dp, y = (-1).dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .testTag("nav_subs_unread_dot"),
+            )
+        }
+    }
 }

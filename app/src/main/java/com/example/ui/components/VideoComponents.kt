@@ -99,8 +99,10 @@ fun ChannelAvatar(
     initials: String,
     accentHex: Long,
     size: Dp = 38.dp,
+    avatarUrl: String = "",
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val accent = Color(accentHex)
     Box(
         modifier = modifier
@@ -126,6 +128,22 @@ fun ChannelAvatar(
             ),
             maxLines = 1,
         )
+        if (avatarUrl.isNotBlank()) {
+            val request = remember(avatarUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(avatarUrl)
+                    .crossfade(160)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        }
     }
 }
 
@@ -234,6 +252,7 @@ fun SpotlightHeroCard(
                         initials = video.channelInitials,
                         accentHex = video.accentHex,
                         size = 30.dp,
+                        avatarUrl = video.channelAvatarUrl,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -425,6 +444,7 @@ fun VideoFeedCard(
                 initials = video.channelInitials,
                 accentHex = video.accentHex,
                 size = 38.dp,
+                avatarUrl = video.channelAvatarUrl,
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {

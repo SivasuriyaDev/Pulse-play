@@ -147,6 +147,7 @@ class YouTubeInnerTubeClient(
             var viewCount = 0L
             var channelTitle = ""
             var channelId = ""
+            var channelAvatarUrl = ""
 
             for (i in 0 until resultsArray.length()) {
                 val item = resultsArray.optJSONObject(i) ?: continue
@@ -169,6 +170,8 @@ class YouTubeInnerTubeClient(
                             ?.optString("browseId")
                             .orEmpty()
                         if (browseId.isNotBlank()) channelId = browseId
+                        val avatar = pickLargestThumbnailUrl(ownerRenderer.optJSONObject("thumbnail"))
+                        if (avatar.isNotBlank()) channelAvatarUrl = avatar
                     }
                 }
             }
@@ -193,8 +196,70 @@ class YouTubeInnerTubeClient(
                 sourceName = VideoSource.YOUTUBE_API.name,
                 accentHex = FormatUtils.accentFromName(resolvedChannel),
                 channelInitials = FormatUtils.extractInitials(resolvedChannel),
+                channelAvatarUrl = channelAvatarUrl,
             )
         }
+    }
+
+    suspend fun fetchChannelAvatarUrl(
+        channelId: String,
+        regionCode: String = "IN",
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanId = channelId.trim()
+        if (!cleanId.startsWith("UC") || cleanId.length < 20) return@withContext null
+        val payload = JSONObject().apply {
+            put("context", buildContext(regionCode))
+            put("browseId", cleanId)
+        }
+        val body = payload.toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .header("User-Agent", userAgent)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .post(body)
+            .build()
+
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val text = response.body?.string() ?: return@withContext null
+                extractChannelAvatarFromBrowseJson(JSONObject(text))
+            }
+        }.getOrNull()
+    }
+
+    internal fun extractChannelAvatarFromBrowseJson(root: JSONObject): String? {
+        val fromMetadata = pickLargestThumbnailUrl(
+            root.optJSONObject("metadata")
+                ?.optJSONObject("channelMetadataRenderer")
+                ?.optJSONObject("avatar"),
+        )
+        if (fromMetadata.isNotBlank()) return fromMetadata
+
+        val header = root.optJSONObject("header") ?: return null
+        val fromTabbed = pickLargestThumbnailUrl(
+            header.optJSONObject("c4TabbedHeaderRenderer")
+                ?.optJSONObject("avatar"),
+        )
+        if (fromTabbed.isNotBlank()) return fromTabbed
+
+        val pageHeaderSources = header.optJSONObject("pageHeaderRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("pageHeaderViewModel")
+            ?.optJSONObject("image")
+            ?.optJSONObject("decoratedAvatarViewModel")
+            ?.optJSONObject("avatar")
+            ?.optJSONObject("avatarViewModel")
+            ?.optJSONObject("image")
+            ?.optJSONArray("sources")
+        if (pageHeaderSources != null && pageHeaderSources.length() > 0) {
+            val url = pageHeaderSources.optJSONObject(pageHeaderSources.length() - 1)
+                ?.optString("url")
+                .orEmpty()
+            if (url.isNotBlank()) return normalizeHttpsUrl(url)
+        }
+        return null
     }
 
     private fun browseFeed(
@@ -331,13 +396,16 @@ class YouTubeInnerTubeClient(
                     .orEmpty()
             }
 
-        val thumbUrl = obj.optJSONObject("thumbnail")
-            ?.optJSONArray("thumbnails")
-            ?.let { arr ->
-                if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null
-            }
-            ?.takeIf { it.isNotBlank() }
-            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        val thumbUrl = pickLargestThumbnailUrl(obj.optJSONObject("thumbnail"))
+            .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
+
+        val channelAvatarUrl = pickLargestThumbnailUrl(
+            obj.optJSONObject("channelThumbnailSupportedRenderers")
+                ?.optJSONObject("channelThumbnailWithLinkRenderer")
+                ?.optJSONObject("thumbnail"),
+        ).ifBlank {
+            pickLargestThumbnailUrl(obj.optJSONObject("channelThumbnail"))
+        }
 
         return CachedVideoEntity(
             videoId = videoId,
@@ -345,7 +413,7 @@ class YouTubeInnerTubeClient(
             channelId = channelId,
             channelTitle = channelTitle,
             description = description.take(1200),
-            thumbnailUrl = thumbUrl.replace("http://", "https://"),
+            thumbnailUrl = thumbUrl,
             publishedAtMillis = publishedMillis,
             viewCount = viewCount,
             categoryName = inferCategoryFromTitle(title, defaultCategory).name,
@@ -354,7 +422,24 @@ class YouTubeInnerTubeClient(
             sourceName = VideoSource.YOUTUBE_API.name,
             accentHex = FormatUtils.accentFromName(channelTitle),
             channelInitials = FormatUtils.extractInitials(channelTitle),
+            channelAvatarUrl = channelAvatarUrl,
         )
+    }
+
+    private fun pickLargestThumbnailUrl(thumbnailObj: JSONObject?): String {
+        val arr = thumbnailObj?.optJSONArray("thumbnails") ?: return ""
+        if (arr.length() == 0) return ""
+        val url = arr.optJSONObject(arr.length() - 1)?.optString("url").orEmpty()
+        return if (url.isBlank()) "" else normalizeHttpsUrl(url)
+    }
+
+    private fun normalizeHttpsUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://") -> trimmed.replaceFirst("http://", "https://")
+            else -> trimmed
+        }
     }
 
     private fun parseReelRenderer(

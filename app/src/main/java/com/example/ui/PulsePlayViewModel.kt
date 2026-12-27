@@ -92,6 +92,8 @@ data class PulsePlayUiState(
     val sessionMinutes: Int = 1,
     val deviceVolumePercent: Int = 70,
     val isAudioMuted: Boolean = false,
+    val homeScrollToTopTrigger: Int = 0,
+    val subsScrollToTopTrigger: Int = 0,
     val snackbarMessage: String? = null,
 )
 
@@ -119,6 +121,7 @@ data class DerivedFeedData(
     val activeVideo: VideoItem? = null,
     val upNextVideos: List<VideoItem> = emptyList(),
     val trendingTopics: List<String> = emptyList(),
+    val hasAnyNewSubVideo: Boolean = false,
 )
 
 private data class LocalDbSnapshot(
@@ -362,7 +365,18 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             emptyList()
         }
 
+        val videosByChannelId = allRanked.groupBy { it.channelId }
+        val nowMillis = System.currentTimeMillis()
         val subscribedChannelsList = rankedSubs.map { sub ->
+            val chVideos = videosByChannelId[sub.channelId].orEmpty()
+            val resolvedAvatar = sub.avatarUrl.ifBlank {
+                chVideos.firstOrNull { it.channelAvatarUrl.isNotBlank() }?.channelAvatarUrl.orEmpty()
+            }
+            val newCount = repository.recommendationEngine.countNewVideosForChannel(
+                subscription = sub,
+                channelVideos = chVideos,
+                nowMillis = nowMillis,
+            )
             ChannelInfo(
                 channelId = sub.channelId,
                 title = sub.channelTitle,
@@ -371,8 +385,12 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                     .getOrDefault(VideoCategory.TRENDING),
                 initials = sub.initials,
                 accentHex = sub.accentHex,
+                avatarUrl = resolvedAvatar,
+                hasNewVideo = newCount > 0,
+                newVideoCount = newCount,
             )
         }
+        val hasAnyNewSubVideo = subscribedChannelsList.any { it.hasNewVideo }
 
         DerivedFeedData(
             allVideos = allRanked,
@@ -398,6 +416,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             activeVideo = activeVideo,
             upNextVideos = upNext,
             trendingTopics = trendingTopics,
+            hasAnyNewSubVideo = hasAnyNewSubVideo,
         )
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
@@ -525,6 +544,8 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectTab(tab: AppTab) {
+        val current = _uiState.value
+        val wasOnSameTab = current.selectedTab == tab
         _uiState.update { state ->
             val nextStack = when {
                 tab == state.selectedTab -> state.tabBackStack
@@ -533,12 +554,34 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                     .distinct()
                     .takeLast(6)
             }
+            val resetHomeToFeed = tab == AppTab.HOME &&
+                wasOnSameTab &&
+                (state.homeMode != HomeMode.APP_FEED || state.selectedCategory != VideoCategory.FOR_YOU)
             state.copy(
                 selectedTab = tab,
                 tabBackStack = nextStack,
                 selectedLibrarySection = null,
                 selectedPlaylistId = null,
+                homeMode = if (resetHomeToFeed) HomeMode.APP_FEED else state.homeMode,
+                selectedCategory = if (resetHomeToFeed) VideoCategory.FOR_YOU else state.selectedCategory,
+                youtubeTargetUrl = if (resetHomeToFeed) null else state.youtubeTargetUrl,
+                homeScrollToTopTrigger = if (tab == AppTab.HOME && wasOnSameTab) {
+                    state.homeScrollToTopTrigger + 1
+                } else {
+                    state.homeScrollToTopTrigger
+                },
+                subsScrollToTopTrigger = if (tab == AppTab.SUBS && wasOnSameTab) {
+                    state.subsScrollToTopTrigger + 1
+                } else {
+                    state.subsScrollToTopTrigger
+                },
             )
+        }
+    }
+
+    fun onHomeScrollToTopHandled(shouldRefresh: Boolean) {
+        if (shouldRefresh && !_uiState.value.isRefreshing) {
+            refreshFeeds(isManual = true)
         }
     }
 
@@ -602,8 +645,31 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectSubChannel(channelId: String?) {
+        val prev = _uiState.value.selectedSubChannelId
+        val next = if (prev == channelId) null else channelId
         _uiState.update {
-            it.copy(selectedSubChannelId = if (it.selectedSubChannelId == channelId) null else channelId)
+            it.copy(selectedSubChannelId = next)
+        }
+        if (next != null) {
+            viewModelScope.launch { repository.markChannelSeen(next) }
+        }
+    }
+
+    fun openChannelForVideo(video: VideoItem) {
+        if (video.isSubscribed || video.channelId in feedData.value.subscribedIds) {
+            _uiState.update {
+                it.copy(
+                    selectedTab = AppTab.SUBS,
+                    selectedSubChannelId = video.channelId,
+                    isPlayerExpanded = false,
+                )
+            }
+            viewModelScope.launch { repository.markChannelSeen(video.channelId) }
+        } else if (video.channelId.startsWith("UC")) {
+            openOriginalYouTube("https://m.youtube.com/channel/${video.channelId}")
+        } else {
+            val handle = "@${video.channelTitle.lowercase().replace(Regex("[^a-z0-9]"), "")}"
+            openOriginalYouTube("https://m.youtube.com/$handle")
         }
     }
 
@@ -918,6 +984,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 initials = video.channelInitials,
                 accentHex = video.accentHex,
                 currentlySubscribed = video.isSubscribed,
+                avatarUrl = video.channelAvatarUrl,
             )
             showSnackbar(
                 if (video.isSubscribed) "Unsubscribed from ${video.channelTitle}"

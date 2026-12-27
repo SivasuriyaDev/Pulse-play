@@ -63,7 +63,18 @@ class YouTubeOEmbedClient(
         }.getOrElse { fallbackEntity(videoId) }
     }
 
-    suspend fun resolveChannel(rawInput: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+    data class ResolvedChannel(
+        val channelId: String,
+        val title: String,
+        val avatarUrl: String = "",
+    )
+
+    suspend fun resolveChannel(rawInput: String): Pair<String, String>? {
+        val resolved = resolveChannelWithAvatar(rawInput) ?: return null
+        return resolved.channelId to resolved.title
+    }
+
+    suspend fun resolveChannelWithAvatar(rawInput: String): ResolvedChannel? = withContext(Dispatchers.IO) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return@withContext null
         val targetUrl = when {
@@ -91,7 +102,22 @@ class YouTubeOEmbedClient(
                     .find(html)?.groupValues?.getOrNull(1)
                     ?.trim()
                     ?: trimmed.removePrefix("@")
-                ucId to rawTitle
+                val rawAvatar = Regex("""<meta\s+property="og:image"\s+content="([^"]+)"""")
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?.trim()
+                    .orEmpty()
+                    .let { url ->
+                        when {
+                            url.startsWith("//") -> "https:$url"
+                            url.startsWith("http://") -> url.replaceFirst("http://", "https://")
+                            else -> url
+                        }
+                    }
+                ResolvedChannel(
+                    channelId = ucId,
+                    title = rawTitle,
+                    avatarUrl = rawAvatar,
+                )
             }
         }.getOrNull()
     }

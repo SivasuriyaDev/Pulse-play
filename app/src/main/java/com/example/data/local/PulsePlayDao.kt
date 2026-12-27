@@ -27,6 +27,9 @@ interface PulsePlayDao {
     @Query("SELECT videoId FROM cached_videos")
     suspend fun getAllCachedVideoIds(): List<String>
 
+    @Query("UPDATE cached_videos SET channelAvatarUrl = :avatarUrl WHERE channelId = :channelId")
+    suspend fun updateCachedChannelAvatar(channelId: String, avatarUrl: String)
+
     // Watch history
     @Query("SELECT * FROM watch_history ORDER BY watchedAtMillis DESC LIMIT 60")
     fun observeWatchHistory(): Flow<List<WatchHistoryEntity>>
@@ -81,6 +84,12 @@ interface PulsePlayDao {
 
     @Query("DELETE FROM subscriptions WHERE channelId = :channelId")
     suspend fun deleteSubscription(channelId: String)
+
+    @Query("UPDATE subscriptions SET avatarUrl = :avatarUrl WHERE channelId = :channelId")
+    suspend fun updateSubscriptionAvatar(channelId: String, avatarUrl: String)
+
+    @Query("UPDATE subscriptions SET lastSeenAtMillis = :seenAtMillis WHERE channelId = :channelId")
+    suspend fun markSubscriptionSeen(channelId: String, seenAtMillis: Long = System.currentTimeMillis())
 
     // Playlists
     @Query("SELECT * FROM playlists ORDER BY createdAtMillis DESC")

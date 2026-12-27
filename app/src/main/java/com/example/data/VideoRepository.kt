@@ -197,15 +197,66 @@ class VideoRepository(
                 apiDeferred.await() +
                 innerTubeDeferred.await()
             val unique = collected.distinctBy { it.videoId }
-            val newIds = unique.asSequence()
+            val existingAvatarByChannel = buildMap<String, String> {
+                cachedSnapshot.forEach { entity ->
+                    if (entity.channelAvatarUrl.isNotBlank()) {
+                        put(entity.channelId, entity.channelAvatarUrl)
+                    }
+                }
+                rankedSubs.forEach { sub ->
+                    if (sub.avatarUrl.isNotBlank()) {
+                        put(sub.channelId, sub.avatarUrl)
+                    }
+                }
+                unique.forEach { entity ->
+                    if (entity.channelAvatarUrl.isNotBlank()) {
+                        put(entity.channelId, entity.channelAvatarUrl)
+                    }
+                }
+            }
+            val enrichedUnique = unique.map { entity ->
+                if (entity.channelAvatarUrl.isNotBlank()) {
+                    entity
+                } else {
+                    val knownAvatar = existingAvatarByChannel[entity.channelId].orEmpty()
+                    if (knownAvatar.isNotBlank()) entity.copy(channelAvatarUrl = knownAvatar) else entity
+                }
+            }
+            val newIds = enrichedUnique.asSequence()
                 .map { it.videoId }
                 .filter { it !in existingIds }
                 .toSet()
-            if (unique.isNotEmpty()) {
-                dao.upsertCachedVideos(unique)
+            if (enrichedUnique.isNotEmpty()) {
+                dao.upsertCachedVideos(enrichedUnique)
             }
+
+            // Backfill missing real channel logos for subscribed channels in parallel
+            val missingAvatarSubs = rankedSubs.filter { it.avatarUrl.isBlank() }
+            if (missingAvatarSubs.isNotEmpty()) {
+                missingAvatarSubs.map { sub ->
+                    async {
+                        val known = existingAvatarByChannel[sub.channelId].orEmpty()
+                        val resolvedUrl = known.ifBlank {
+                            if (sub.channelId.startsWith("UC")) {
+                                runCatching { innerTubeClient.fetchChannelAvatarUrl(sub.channelId) }
+                                    .getOrNull()
+                                    .orEmpty()
+                            } else {
+                                runCatching { oEmbedClient.resolveChannelWithAvatar(sub.handle)?.avatarUrl }
+                                    .getOrNull()
+                                    .orEmpty()
+                            }
+                        }
+                        if (resolvedUrl.isNotBlank()) {
+                            dao.updateSubscriptionAvatar(sub.channelId, resolvedUrl)
+                            dao.updateCachedChannelAvatar(sub.channelId, resolvedUrl)
+                        }
+                    }
+                }.awaitAll()
+            }
+
             FeedRefreshResult(
-                totalFetched = unique.size,
+                totalFetched = enrichedUnique.size,
                 newVideoIds = newIds,
                 refreshSeed = cycle,
             )
@@ -224,8 +275,12 @@ class VideoRepository(
     }
 
     suspend fun subscribeChannelByInput(rawInput: String): SubscriptionEntity? = withContext(Dispatchers.IO) {
-        val resolved = oEmbedClient.resolveChannel(rawInput) ?: return@withContext null
-        val (channelId, title) = resolved
+        val resolved = oEmbedClient.resolveChannelWithAvatar(rawInput) ?: return@withContext null
+        val channelId = resolved.channelId
+        val title = resolved.title
+        val resolvedAvatar = resolved.avatarUrl.ifBlank {
+            runCatching { innerTubeClient.fetchChannelAvatarUrl(channelId) }.getOrNull().orEmpty()
+        }
         val handle = "@${title.lowercase().replace(Regex("[^a-z0-9]"), "")}"
         val initials = FormatUtils.extractInitials(title)
         val accentHex = FormatUtils.accentFromName(title)
@@ -236,6 +291,7 @@ class VideoRepository(
             categoryName = VideoCategory.TRENDING.name,
             initials = initials,
             accentHex = accentHex,
+            avatarUrl = resolvedAvatar,
         )
         dao.upsertSubscription(entity)
         val uploads = runCatching {
@@ -247,10 +303,17 @@ class VideoRepository(
                     category = VideoCategory.TRENDING,
                     initials = initials,
                     accentHex = accentHex,
+                    avatarUrl = resolvedAvatar,
                 ),
                 maxItems = 10,
             )
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).map { upload ->
+            if (resolvedAvatar.isNotBlank() && upload.channelAvatarUrl.isBlank()) {
+                upload.copy(channelAvatarUrl = resolvedAvatar)
+            } else {
+                upload
+            }
+        }
         if (uploads.isNotEmpty()) {
             dao.upsertCachedVideos(uploads)
             val inferredCategory = recommendationEngine.inferChannelCategory(uploads)
@@ -496,11 +559,18 @@ class VideoRepository(
         initials: String,
         accentHex: Long,
         currentlySubscribed: Boolean,
+        avatarUrl: String = "",
     ) {
         if (currentlySubscribed) {
             dao.deleteSubscription(channelId)
         } else {
             val handle = "@${channelTitle.lowercase().replace(Regex("[^a-z0-9]"), "")}"
+            val resolvedAvatar = avatarUrl.ifBlank {
+                dao.getCachedVideosSnapshot()
+                    .firstOrNull { it.channelId == channelId && it.channelAvatarUrl.isNotBlank() }
+                    ?.channelAvatarUrl
+                    .orEmpty()
+            }
             dao.upsertSubscription(
                 SubscriptionEntity(
                     channelId = channelId,
@@ -509,11 +579,23 @@ class VideoRepository(
                     categoryName = category.name,
                     initials = initials,
                     accentHex = accentHex,
+                    avatarUrl = resolvedAvatar,
                 ),
             )
             adjustInterest(category, delta = 2.0f)
-            if (channelId.startsWith("UC")) {
-                withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
+                val fetchedAvatar = resolvedAvatar.ifBlank {
+                    if (channelId.startsWith("UC")) {
+                        runCatching { innerTubeClient.fetchChannelAvatarUrl(channelId) }.getOrNull().orEmpty()
+                    } else {
+                        runCatching { oEmbedClient.resolveChannelWithAvatar(handle)?.avatarUrl }.getOrNull().orEmpty()
+                    }
+                }
+                if (fetchedAvatar.isNotBlank()) {
+                    dao.updateSubscriptionAvatar(channelId, fetchedAvatar)
+                    dao.updateCachedChannelAvatar(channelId, fetchedAvatar)
+                }
+                if (channelId.startsWith("UC")) {
                     val uploads = runCatching {
                         rssFetcher.fetchChannelFeed(
                             ChannelInfo(
@@ -523,10 +605,17 @@ class VideoRepository(
                                 category = category,
                                 initials = initials,
                                 accentHex = accentHex,
+                                avatarUrl = fetchedAvatar,
                             ),
                             maxItems = 8,
                         )
-                    }.getOrDefault(emptyList())
+                    }.getOrDefault(emptyList()).map { upload ->
+                        if (fetchedAvatar.isNotBlank() && upload.channelAvatarUrl.isBlank()) {
+                            upload.copy(channelAvatarUrl = fetchedAvatar)
+                        } else {
+                            upload
+                        }
+                    }
                     if (uploads.isNotEmpty()) {
                         dao.upsertCachedVideos(uploads)
                     } else if (channelTitle.isNotBlank() && !channelTitle.equals("YouTube", ignoreCase = true)) {
@@ -537,9 +626,7 @@ class VideoRepository(
                             dao.upsertCachedVideos(fallback)
                         }
                     }
-                }
-            } else if (channelTitle.isNotBlank() && !channelTitle.equals("YouTube", ignoreCase = true)) {
-                withContext(Dispatchers.IO) {
+                } else if (channelTitle.isNotBlank() && !channelTitle.equals("YouTube", ignoreCase = true)) {
                     val uploads = runCatching {
                         innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 8)
                     }.getOrDefault(emptyList())
@@ -551,6 +638,12 @@ class VideoRepository(
         }
     }
 
+    suspend fun markChannelSeen(channelId: String) {
+        if (channelId.isNotBlank()) {
+            dao.markSubscriptionSeen(channelId)
+        }
+    }
+
     suspend fun subscribeChannelInfo(channel: ChannelInfo, currentlySubscribed: Boolean) {
         toggleSubscribe(
             channelId = channel.channelId,
@@ -559,6 +652,7 @@ class VideoRepository(
             initials = channel.initials,
             accentHex = channel.accentHex,
             currentlySubscribed = currentlySubscribed,
+            avatarUrl = channel.avatarUrl,
         )
     }
 
