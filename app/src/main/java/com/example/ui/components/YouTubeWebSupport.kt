@@ -945,11 +945,35 @@ object YouTubeWebSupport {
               #cinematics,
               .cinematics-container,
               a[href*="accounts.google.com"],
+              a[href*="intent://"],
+              a[href*="vnd.youtube"],
+              a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"],
               .open-app-button,
+              ytm-open-app-button,
               .topbar-menu-button-avatar-button,
-              .upsell-dialog {
+              .upsell-dialog,
+              .upsell-dialog-container,
+              .ytm-upsell-dialog-renderer,
+              ytm-upsell-dialog-renderer,
+              yt-upsell-dialog-renderer,
+              ytm-interstitial-promo-renderer,
+              ytm-app-promo-renderer,
+              ytm-open-app-promo-renderer,
+              ytm-full-screen-promo-renderer,
+              ytm-app-banner-renderer,
+              ytm-mealbar-promo-renderer,
+              ytm-banner-promo-renderer,
+              ytm-primetime-promo-renderer,
+              tp-yt-paper-dialog:has(a[href*="intent://"]),
+              tp-yt-paper-dialog:has(a[href*="vnd.youtube"]),
+              dialog:has(a[href*="intent://"]),
+              ytm-bottom-sheet-renderer:has(a[href*="intent://"]),
+              ytm-modal-with-title-and-button-renderer:has(a[href*="intent://"]) {
                 display: none !important;
                 height: 0 !important;
+                min-height: 0 !important;
+                opacity: 0 !important;
+                pointer-events: none !important;
                 overflow: hidden !important;
               }
               $adCss
@@ -964,16 +988,185 @@ object YouTubeWebSupport {
             }
             $previewJs
             pulseSkipPlayerAd();
+            if (typeof pulseDismissAppUpsells === 'function') pulseDismissAppUpsells();
+          }
+          function pulseDismissAppUpsells() {
+            try {
+              var UPSELL_PHRASES = [
+                'get the best experience',
+                'watch in youtube app',
+                'open in youtube app',
+                'open in the youtube app',
+                'open youtube app',
+                'access all features and get a seamless experience',
+                'seamless experience',
+                'switch to the app',
+                'try the youtube app',
+                'continue in the app'
+              ];
+              var SAFE_SKIP_TAGS = { HTML: 1, BODY: 1, 'YTM-APP': 1, 'YTM-WATCH': 1, VIDEO: 1 };
+              var dismissedAny = false;
+
+              function isUpsellText(text) {
+                if (!text || text.length > 900) return false;
+                var lower = text.toLowerCase();
+                for (var i = 0; i < UPSELL_PHRASES.length; i++) {
+                  if (lower.indexOf(UPSELL_PHRASES[i]) !== -1) return true;
+                }
+                return false;
+              }
+
+              function hideUpsellNode(el) {
+                if (!el || !el.tagName || SAFE_SKIP_TAGS[el.tagName]) return;
+                if (el.id === 'player-container-id' || (el.querySelector && el.querySelector('video'))) return;
+                try {
+                  var dismissBtn = el.querySelector && el.querySelector(
+                    'button[aria-label*="close" i], button[aria-label*="dismiss" i], button[aria-label*="not now" i], button[aria-label*="no thanks" i], .dismiss-button'
+                  );
+                  if (dismissBtn && typeof dismissBtn.click === 'function') {
+                    dismissBtn.click();
+                  }
+                } catch(e){}
+                el.style.setProperty('display', 'none', 'important');
+                el.style.setProperty('visibility', 'hidden', 'important');
+                el.style.setProperty('opacity', '0', 'important');
+                el.style.setProperty('pointer-events', 'none', 'important');
+                el.style.setProperty('height', '0', 'important');
+                if (el.getAttribute && el.getAttribute('role') === 'dialog') {
+                  try { el.remove(); } catch(e){}
+                }
+                // Hide any immediately wrapping fixed backdrop scrim (never wrapping video/app)
+                var parent = el.parentElement;
+                for (var depth = 0; parent && depth < 3; depth++) {
+                  if (SAFE_SKIP_TAGS[parent.tagName] || parent.id === 'player-container-id') break;
+                  if (parent.querySelector && parent.querySelector('video')) break;
+                  try {
+                    var cs = window.getComputedStyle(parent);
+                    var cls = (parent.className && typeof parent.className === 'string') ? parent.className.toLowerCase() : '';
+                    var isModalWrap = parent.tagName === 'C3-OVERLAY' ||
+                      parent.tagName === 'YTM-POPUP-CONTAINER' ||
+                      parent.tagName === 'TP-YT-PAPER-DIALOG' ||
+                      parent.tagName === 'DIALOG' ||
+                      cls.indexOf('dialog') !== -1 ||
+                      cls.indexOf('upsell') !== -1 ||
+                      cls.indexOf('modal') !== -1 ||
+                      cls.indexOf('overlay') !== -1 ||
+                      cls.indexOf('backdrop') !== -1 ||
+                      (cs && cs.position === 'fixed' && parent.offsetHeight >= window.innerHeight * 0.45);
+                    if (isModalWrap) {
+                      parent.style.setProperty('display', 'none', 'important');
+                      parent.style.setProperty('pointer-events', 'none', 'important');
+                      parent.style.setProperty('opacity', '0', 'important');
+                    }
+                  } catch(e){}
+                  parent = parent.parentElement;
+                }
+                dismissedAny = true;
+              }
+
+              // 1. Explicit upsell custom elements
+              var explicit = document.querySelectorAll(
+                'ytm-upsell-dialog-renderer, yt-upsell-dialog-renderer, ytm-interstitial-promo-renderer, ytm-app-promo-renderer, ytm-open-app-promo-renderer, ytm-full-screen-promo-renderer, ytm-mealbar-promo-renderer, ytm-banner-promo-renderer, .upsell-dialog, .upsell-dialog-container'
+              );
+              for (var i = 0; i < explicit.length; i++) {
+                hideUpsellNode(explicit[i]);
+              }
+
+              // 2. Text-matched generic dialogs/overlays/bottom-sheets/buttons
+              var candidates = document.querySelectorAll(
+                'dialog, [role="dialog"], tp-yt-paper-dialog, ytm-dialog, c3-overlay, ytm-modal-with-title-and-button-renderer, ytm-bottom-sheet-renderer, ytm-popup-container > *, div.dialog-container, div.modal-container, .opened'
+              );
+              for (var j = 0; j < candidates.length; j++) {
+                var c = candidates[j];
+                if (isUpsellText(c.innerText || c.textContent || '')) {
+                  hideUpsellNode(c);
+                }
+              }
+
+              // 3. Fallback: scan 'Watch in YouTube app' CTA buttons/links and hide their modal card
+              var ctas = document.querySelectorAll('a, button');
+              for (var k = 0; k < ctas.length; k++) {
+                var btn = ctas[k];
+                var label = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+                var href = (btn.getAttribute && btn.getAttribute('href') || '').toLowerCase();
+                if (label === 'watch in youtube app' ||
+                    label === 'open in youtube app' ||
+                    label === 'open youtube app' ||
+                    href.indexOf('intent://') === 0 ||
+                    href.indexOf('vnd.youtube') === 0) {
+                  var card = btn;
+                  for (var step = 0; card && card.parentElement && step < 7; step++) {
+                    var p = card.parentElement;
+                    if (SAFE_SKIP_TAGS[p.tagName] || p.id === 'player-container-id' || (p.querySelector && p.querySelector('video'))) break;
+                    var pText = (p.innerText || p.textContent || '');
+                    if (isUpsellText(pText) && p.offsetHeight > 120) {
+                      card = p;
+                    } else {
+                      break;
+                    }
+                  }
+                  hideUpsellNode(card);
+                }
+              }
+
+              if (dismissedAny) {
+                var backdrops = document.querySelectorAll('tp-yt-iron-overlay-backdrop, .overlay-backdrop, .dialog-backdrop, .modal-backdrop');
+                for (var b = 0; b < backdrops.length; b++) {
+                  backdrops[b].style.setProperty('display', 'none', 'important');
+                  backdrops[b].style.setProperty('pointer-events', 'none', 'important');
+                }
+                var app = document.querySelector('ytm-app');
+                if (app) {
+                  app.removeAttribute('aria-hidden');
+                  app.removeAttribute('inert');
+                }
+                if (document.body) {
+                  document.body.removeAttribute('aria-hidden');
+                  document.body.removeAttribute('scrolling');
+                  document.body.style.overflow = '';
+                  document.body.style.overflowY = 'auto';
+                  document.body.style.pointerEvents = '';
+                }
+                if (document.documentElement) {
+                  document.documentElement.style.overflow = '';
+                  document.documentElement.style.overflowY = 'auto';
+                }
+              }
+            } catch(e){}
           }
           window.__pulseBackgroundPlay = $allowBackgroundPlay;
           window.__pulsePipMode = $compactPipMode;
           ${if (compactPipMode) "try { window.scrollTo(0, 0); } catch(e){}" else ""}
           $adSkipperJs
           applyCss();
+          pulseDismissAppUpsells();
+          setTimeout(pulseDismissAppUpsells, 250);
+          setTimeout(pulseDismissAppUpsells, 900);
+          setTimeout(pulseDismissAppUpsells, 2000);
+          if (!window.__pulseUpsellObserver && typeof MutationObserver !== 'undefined') {
+            window.__pulseUpsellObserver = true;
+            var __upsellTimer = null;
+            var __upsellObs = new MutationObserver(function() {
+              if (__upsellTimer) return;
+              __upsellTimer = setTimeout(function() {
+                __upsellTimer = null;
+                pulseDismissAppUpsells();
+              }, 80);
+            });
+            var __obsTarget = document.body || document.documentElement;
+            if (__obsTarget) {
+              __upsellObs.observe(__obsTarget, { childList: true, subtree: true });
+            }
+          }
           if (!window.__pulseNavHook) {
             window.__pulseNavHook = true;
             try { navigator.sendBeacon = function() { return true; }; } catch(e) {}
-            window.addEventListener('yt-navigate-finish', applyCss);
+            window.addEventListener('yt-navigate-finish', function() {
+              applyCss();
+              pulseDismissAppUpsells();
+              setTimeout(pulseDismissAppUpsells, 300);
+              setTimeout(pulseDismissAppUpsells, 1000);
+            });
           }
           if (!window.__pulseVisibilityHook) {
             window.__pulseVisibilityHook = true;

@@ -147,4 +147,19 @@ class ExampleRobolectricTest {
     assertTrue(fitJs.contains("__pulsePlayZoomCss"))
     assertTrue(fitJs.contains("objectFit = 'contain'"))
   }
+
+  @Test
+  fun `cleanup js always blocks and dismisses youtube app upsell popups`() {
+    val js = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      enableAdBlock = false,
+    )
+    assertTrue(js.contains("pulseDismissAppUpsells"))
+    assertTrue(js.contains("get the best experience"))
+    assertTrue(js.contains("watch in youtube app"))
+    assertTrue(js.contains("ytm-upsell-dialog-renderer"))
+    assertTrue(js.contains("tp-yt-iron-overlay-backdrop"))
+    assertTrue(js.contains("__pulseUpsellObserver"))
+  }
 }
