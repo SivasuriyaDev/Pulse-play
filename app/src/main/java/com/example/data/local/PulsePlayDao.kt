@@ -25,6 +25,22 @@ interface PulsePlayDao {
     @Query("SELECT * FROM watch_history ORDER BY watchedAtMillis DESC LIMIT 60")
     fun observeWatchHistory(): Flow<List<WatchHistoryEntity>>
 
+    @Query("SELECT * FROM watch_history ORDER BY watchedAtMillis DESC LIMIT 30")
+    suspend fun getWatchHistorySnapshot(): List<WatchHistoryEntity>
+
+    @Query("SELECT * FROM watch_history WHERE videoId = :videoId LIMIT 1")
+    suspend fun getWatchHistoryEntry(videoId: String): WatchHistoryEntity?
+
+    @Query(
+        "UPDATE watch_history SET resumePositionSeconds = :positionSeconds, durationSeconds = :durationSeconds, watchedAtMillis = :watchedAtMillis WHERE videoId = :videoId",
+    )
+    suspend fun updateWatchProgress(
+        videoId: String,
+        positionSeconds: Long,
+        durationSeconds: Long,
+        watchedAtMillis: Long = System.currentTimeMillis(),
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWatchHistory(entry: WatchHistoryEntity)
 

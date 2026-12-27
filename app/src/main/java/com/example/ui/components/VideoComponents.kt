@@ -355,7 +355,22 @@ fun VideoFeedCard(
                     )
                 }
             }
-            if (video.isWatched) {
+            if (video.resumePositionSeconds >= 5L) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = "Resume ${FormatUtils.formatSeconds(video.resumePositionSeconds)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            } else if (video.isWatched) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.9f),
@@ -390,6 +405,23 @@ fun VideoFeedCard(
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
+            }
+            val progressFraction = video.watchedProgressFraction
+            if (progressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                        .align(Alignment.BottomStart)
+                        .background(Color.White.copy(alpha = 0.28f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .height(3.5.dp)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
             }
         }
 
@@ -542,6 +574,23 @@ fun CompactVideoRowCard(
                     )
                 }
             }
+            val compactProgress = video.watchedProgressFraction
+            if (compactProgress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .align(Alignment.BottomStart)
+                        .background(Color.White.copy(alpha = 0.28f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(compactProgress)
+                            .height(3.dp)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -560,14 +609,24 @@ fun CompactVideoRowCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            video.recommendationReason?.let { reason ->
-                Spacer(modifier = Modifier.height(6.dp))
+            if (video.resumePositionSeconds >= 5L) {
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
-                    text = reason,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
+                    text = "Resume at ${FormatUtils.formatSeconds(video.resumePositionSeconds)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                 )
+            } else {
+                video.recommendationReason?.let { reason ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 data class PulsePlayUiState(
     val selectedTab: AppTab = AppTab.HOME,
     val tabBackStack: List<AppTab> = emptyList(),
-    val homeMode: HomeMode = HomeMode.YOUTUBE_WEB,
+    val homeMode: HomeMode = HomeMode.APP_FEED,
     val selectedCategory: VideoCategory = VideoCategory.FOR_YOU,
     val selectedSubChannelId: String? = null,
     val selectedSubFilter: SubFilter = SubFilter.ALL,
@@ -40,6 +40,7 @@ data class PulsePlayUiState(
     val errorMessage: String? = null,
     val activeVideoId: String? = null,
     val activeVideoSnapshot: VideoItem? = null,
+    val activeResumeAtSeconds: Long = 0L,
     val isPlayerExpanded: Boolean = false,
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
@@ -72,6 +73,7 @@ data class PulsePlayUiState(
     val seekTrigger: Int = 0,
     val seekDeltaSeconds: Int = 0,
     val playPauseTrigger: Int = 0,
+    val desiredPausedCommand: Boolean? = null,
     val isPlaybackPaused: Boolean = false,
     val sleepTimerMinutes: Int? = null,
     val sleepTimerTriggerCount: Int = 0,
@@ -80,6 +82,8 @@ data class PulsePlayUiState(
     val youtubeTargetUrl: String? = null,
     val shortsTargetUrl: String? = null,
     val sessionMinutes: Int = 1,
+    val deviceVolumePercent: Int = 70,
+    val isAudioMuted: Boolean = false,
     val snackbarMessage: String? = null,
 )
 
@@ -121,6 +125,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     private val database = PulsePlayDatabase.getInstance(application)
     private val preferences = PreferencesManager(application)
     private val repository = VideoRepository(database.dao(), preferences)
+    private val deviceAudioSync = com.example.media.DeviceAudioSync(application)
 
     private val _uiState = MutableStateFlow(
         PulsePlayUiState(hasGlobalApiKey = repository.hasGlobalApiKey()),
@@ -130,6 +135,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     private var searchJob: Job? = null
     private var suggestJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var watchSuggestJob: Job? = null
 
     private val dbSnapshotFlow = combine(
         repository.cachedVideosFlow,
@@ -162,28 +168,34 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             db.cached.filter { it.videoId in likedIds }.take(15).forEach { add(it.title) }
         }
 
+        val subscribedChannelTitles = db.subs.map { it.channelTitle }.toSet()
+
         val allRanked = repository.recommendationEngine.buildRankedFeed(
             cached = db.cached,
             categoryFilter = VideoCategory.FOR_YOU,
             subscribedIds = subscribedIds,
+            subscribedChannelTitles = subscribedChannelTitles,
             likedIds = likedIds,
             savedIds = savedIds,
             watchedIds = watchedIds,
             dismissedIds = dismissedIds,
             interests = emptyMap(),
             likedAndWatchedTitles = tasteTitles,
+            recentHistory = db.history,
         )
 
         val homeRanked = repository.recommendationEngine.buildRankedFeed(
             cached = db.cached,
             categoryFilter = state.selectedCategory,
             subscribedIds = subscribedIds,
+            subscribedChannelTitles = subscribedChannelTitles,
             likedIds = likedIds,
             savedIds = savedIds,
             watchedIds = watchedIds,
             dismissedIds = dismissedIds,
             interests = interestMap,
             likedAndWatchedTitles = tasteTitles,
+            recentHistory = db.history,
         )
 
         val homeFeedState = when {
@@ -209,8 +221,14 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             }
             .sortedByDescending { it.publishedAtMillis }
 
+        val historyMap = db.history.associateBy { it.videoId }
+
         val historyVideos = db.history.map { h ->
-            byId[h.videoId] ?: VideoItem(
+            byId[h.videoId]?.copy(
+                isWatched = true,
+                resumePositionSeconds = h.resumePositionSeconds,
+                durationSeconds = h.durationSeconds,
+            ) ?: VideoItem(
                 videoId = h.videoId,
                 title = h.title,
                 channelId = h.channelId,
@@ -226,6 +244,8 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 isSavedLater = h.videoId in savedIds,
                 isSubscribed = h.channelId in subscribedIds,
                 isWatched = true,
+                resumePositionSeconds = h.resumePositionSeconds,
+                durationSeconds = h.durationSeconds,
                 accentHex = h.accentHex,
                 channelInitials = h.channelInitials,
             )
@@ -254,11 +274,21 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
         val activeVideo = state.activeVideoId?.let { id ->
-            byId[id] ?: state.activeVideoSnapshot?.copy(
+            val h = historyMap[id]
+            val resolved = byId[id] ?: state.activeVideoSnapshot?.copy(
                 isLiked = id in likedIds,
                 isSavedLater = id in savedIds,
                 isSubscribed = state.activeVideoSnapshot.channelId in subscribedIds,
             )
+            if (resolved != null && h != null) {
+                resolved.copy(
+                    isWatched = true,
+                    resumePositionSeconds = h.resumePositionSeconds,
+                    durationSeconds = h.durationSeconds,
+                )
+            } else {
+                resolved
+            }
         }
 
         val upNext = if (activeVideo != null) {
@@ -349,6 +379,8 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             com.example.media.PlaybackControlBus.commands.collect { action ->
                 when (action) {
+                    com.example.media.MediaControlAction.PLAY -> setPlaybackPaused(false)
+                    com.example.media.MediaControlAction.PAUSE -> setPlaybackPaused(true)
                     com.example.media.MediaControlAction.TOGGLE_PLAY_PAUSE -> togglePlayPause()
                     com.example.media.MediaControlAction.NEXT -> playNextFromQueue()
                     com.example.media.MediaControlAction.STOP -> closePlayer()
@@ -375,6 +407,23 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update { it.copy(sessionMinutes = it.sessionMinutes + 1) }
             }
         }
+        deviceAudioSync.startObserving { audioState ->
+            _uiState.update {
+                if (it.deviceVolumePercent == audioState.volumePercent && it.isAudioMuted == audioState.isMuted) {
+                    it
+                } else {
+                    it.copy(
+                        deviceVolumePercent = audioState.volumePercent,
+                        isAudioMuted = audioState.isMuted,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        deviceAudioSync.stopObserving()
+        super.onCleared()
     }
 
     fun refreshFeeds() {
@@ -425,7 +474,9 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             selectSubChannel(null)
             return true
         }
-        if (state.selectedTab == AppTab.HOME && state.selectedCategory != VideoCategory.FOR_YOU) {
+        if (state.selectedTab == AppTab.HOME &&
+            (state.selectedCategory != VideoCategory.FOR_YOU || state.homeMode != HomeMode.APP_FEED)
+        ) {
             selectCategory(VideoCategory.FOR_YOU)
             return true
         }
@@ -445,16 +496,34 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setHomeMode(mode: HomeMode) {
-        _uiState.update { it.copy(selectedTab = AppTab.HOME, homeMode = mode) }
+        _uiState.update {
+            it.copy(
+                selectedTab = AppTab.HOME,
+                homeMode = mode,
+                youtubeTargetUrl = if (mode == HomeMode.YOUTUBE_WEB) {
+                    com.example.ui.components.YouTubeWebSupport.topicUrlFor(it.selectedCategory)
+                } else {
+                    null
+                },
+            )
+        }
     }
 
     fun selectCategory(category: VideoCategory) {
         _uiState.update {
-            it.copy(
-                selectedCategory = category,
-                homeMode = HomeMode.YOUTUBE_WEB,
-                youtubeTargetUrl = com.example.ui.components.YouTubeWebSupport.topicUrlFor(category),
-            )
+            if (category == VideoCategory.FOR_YOU) {
+                it.copy(
+                    selectedCategory = category,
+                    homeMode = HomeMode.APP_FEED,
+                    youtubeTargetUrl = null,
+                )
+            } else {
+                it.copy(
+                    selectedCategory = category,
+                    homeMode = HomeMode.YOUTUBE_WEB,
+                    youtubeTargetUrl = com.example.ui.components.YouTubeWebSupport.topicUrlFor(category),
+                )
+            }
         }
     }
 
@@ -469,20 +538,48 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openVideo(video: VideoItem) {
+        val isIncognito = _uiState.value.isIncognito
+        val cachedResume = if (isIncognito) {
+            0L
+        } else {
+            video.resumePositionSeconds.takeIf { it >= 5L }
+                ?: feedData.value.watchHistoryVideos.firstOrNull { it.videoId == video.videoId }?.resumePositionSeconds
+                    ?.takeIf { it >= 5L }
+                ?: 0L
+        }
         _uiState.update {
             it.copy(
                 activeVideoId = video.videoId,
                 activeVideoSnapshot = video,
+                activeResumeAtSeconds = cachedResume,
                 isPlayerExpanded = true,
                 isSearchOpen = false,
                 isPlaybackPaused = false,
                 isScreenLocked = false,
+                snackbarMessage = if (cachedResume >= 5L) {
+                    "Resuming from ${FormatUtils.formatSeconds(cachedResume)}"
+                } else {
+                    it.snackbarMessage
+                },
             )
         }
-        if (!_uiState.value.isIncognito) {
+        if (!isIncognito) {
             viewModelScope.launch {
+                val persistedResume = repository.getResumePositionSeconds(video.videoId)
+                if (persistedResume >= 5L &&
+                    _uiState.value.activeVideoId == video.videoId &&
+                    _uiState.value.activeResumeAtSeconds < 5L
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            activeResumeAtSeconds = persistedResume,
+                            snackbarMessage = "Resuming from ${FormatUtils.formatSeconds(persistedResume)}",
+                        )
+                    }
+                }
                 repository.recordWatch(video)
             }
+            schedulePersonalizedSuggestionsFor(video)
         }
     }
 
@@ -490,6 +587,15 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         val cleanId = videoId.trim()
         if (cleanId.isBlank()) return
         val existing = feedData.value.allVideos.firstOrNull { it.videoId == cleanId }
+        val isIncognito = _uiState.value.isIncognito
+        val cachedResume = if (isIncognito) {
+            0L
+        } else {
+            existing?.resumePositionSeconds?.takeIf { it >= 5L }
+                ?: feedData.value.watchHistoryVideos.firstOrNull { it.videoId == cleanId }?.resumePositionSeconds
+                    ?.takeIf { it >= 5L }
+                ?: 0L
+        }
         val initial = existing ?: VideoItem(
             videoId = cleanId,
             title = "Loading video…",
@@ -508,10 +614,16 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 activeVideoId = cleanId,
                 activeVideoSnapshot = initial,
+                activeResumeAtSeconds = cachedResume,
                 isPlayerExpanded = true,
                 isSearchOpen = false,
                 isPlaybackPaused = false,
                 isScreenLocked = false,
+                snackbarMessage = if (cachedResume >= 5L) {
+                    "Resuming from ${FormatUtils.formatSeconds(cachedResume)}"
+                } else {
+                    it.snackbarMessage
+                },
             )
         }
         resolveAndRecordVideoId(cleanId, existing)
@@ -521,6 +633,15 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         val cleanId = videoId.trim()
         if (cleanId.isBlank() || cleanId == _uiState.value.activeVideoId) return
         val existing = feedData.value.allVideos.firstOrNull { it.videoId == cleanId }
+        val isIncognito = _uiState.value.isIncognito
+        val cachedResume = if (isIncognito) {
+            0L
+        } else {
+            existing?.resumePositionSeconds?.takeIf { it >= 5L }
+                ?: feedData.value.watchHistoryVideos.firstOrNull { it.videoId == cleanId }?.resumePositionSeconds
+                    ?.takeIf { it >= 5L }
+                ?: 0L
+        }
         val initial = existing ?: VideoItem(
             videoId = cleanId,
             title = "YouTube Video",
@@ -539,6 +660,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 activeVideoId = cleanId,
                 activeVideoSnapshot = initial,
+                activeResumeAtSeconds = cachedResume,
                 isPlaybackPaused = false,
             )
         }
@@ -547,15 +669,73 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun resolveAndRecordVideoId(cleanId: String, existing: VideoItem?) {
         viewModelScope.launch {
+            val isIncognito = _uiState.value.isIncognito
+            val persistedResume = if (!isIncognito) repository.getResumePositionSeconds(cleanId) else 0L
+            if (persistedResume >= 5L &&
+                _uiState.value.activeVideoId == cleanId &&
+                _uiState.value.activeResumeAtSeconds < 5L
+            ) {
+                _uiState.update {
+                    it.copy(
+                        activeResumeAtSeconds = persistedResume,
+                        snackbarMessage = "Resuming from ${FormatUtils.formatSeconds(persistedResume)}",
+                    )
+                }
+            }
             val resolved = existing ?: repository.importVideoByUrl("https://www.youtube.com/watch?v=$cleanId")
             if (resolved != null) {
                 if (_uiState.value.activeVideoId == cleanId) {
                     _uiState.update { it.copy(activeVideoSnapshot = resolved) }
                 }
-                if (!_uiState.value.isIncognito) {
+                if (!isIncognito) {
                     repository.recordWatch(resolved)
+                    schedulePersonalizedSuggestionsFor(resolved)
                 }
             }
+        }
+    }
+
+    fun onVideoProgress(videoId: String, positionSeconds: Long, durationSeconds: Long) {
+        if (_uiState.value.isIncognito) return
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank() || durationSeconds <= 10L) return
+        val targetVideo = feedData.value.activeVideo?.takeIf { it.videoId == cleanId }
+            ?: feedData.value.allVideos.firstOrNull { it.videoId == cleanId }
+            ?: _uiState.value.activeVideoSnapshot?.takeIf { it.videoId == cleanId }
+            ?: return
+        viewModelScope.launch {
+            repository.savePlaybackProgress(
+                video = targetVideo,
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds,
+            )
+        }
+    }
+
+    fun restartActiveVideo() {
+        val current = feedData.value.activeVideo ?: _uiState.value.activeVideoSnapshot
+        _uiState.update {
+            it.copy(
+                activeResumeAtSeconds = 0L,
+                snackbarMessage = "Restarting from 0:00",
+            )
+        }
+        if (current != null && !_uiState.value.isIncognito) {
+            viewModelScope.launch {
+                repository.savePlaybackProgress(
+                    video = current,
+                    positionSeconds = 0L,
+                    durationSeconds = current.durationSeconds.coerceAtLeast(16L),
+                )
+            }
+        }
+    }
+
+    private fun schedulePersonalizedSuggestionsFor(video: VideoItem) {
+        watchSuggestJob?.cancel()
+        watchSuggestJob = viewModelScope.launch {
+            delay(450L)
+            repository.refreshSuggestionsForVideo(video)
         }
     }
 
@@ -623,6 +803,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 activeVideoId = null,
                 activeVideoSnapshot = null,
+                activeResumeAtSeconds = 0L,
                 isPlayerExpanded = false,
                 isPlaybackPaused = false,
                 isScreenLocked = false,
@@ -966,16 +1147,79 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun togglePlayPause() {
         _uiState.update {
+            val nextPaused = !it.isPlaybackPaused
             it.copy(
                 playPauseTrigger = it.playPauseTrigger + 1,
-                isPlaybackPaused = !it.isPlaybackPaused,
+                desiredPausedCommand = nextPaused,
+                isPlaybackPaused = nextPaused,
             )
+        }
+    }
+
+    fun setPlaybackPaused(paused: Boolean) {
+        _uiState.update {
+            it.copy(
+                playPauseTrigger = it.playPauseTrigger + 1,
+                desiredPausedCommand = paused,
+                isPlaybackPaused = paused,
+            )
+        }
+    }
+
+    fun syncNativePlaybackPaused(paused: Boolean) {
+        if (_uiState.value.isPlaybackPaused != paused) {
+            _uiState.update { it.copy(isPlaybackPaused = paused) }
+        }
+    }
+
+    fun pausePlayback() {
+        if (!_uiState.value.isPlaybackPaused) {
+            _uiState.update {
+                it.copy(
+                    sleepTimerTriggerCount = it.sleepTimerTriggerCount + 1,
+                    desiredPausedCommand = true,
+                    isPlaybackPaused = true,
+                )
+            }
         }
     }
 
     fun onVideoPlaybackEnded() {
         if (!_uiState.value.loopVideoEnabled && _uiState.value.queueVideos.isNotEmpty()) {
             playNextFromQueue()
+        }
+    }
+
+    fun setAppVolumePercent(percent: Int) {
+        val updated = deviceAudioSync.setVolumePercent(percent, showSystemUi = false)
+        _uiState.update {
+            it.copy(
+                deviceVolumePercent = updated.volumePercent,
+                isAudioMuted = updated.isMuted,
+            )
+        }
+    }
+
+    fun toggleAudioMute() {
+        val updated = deviceAudioSync.toggleMute(showSystemUi = true)
+        _uiState.update {
+            it.copy(
+                deviceVolumePercent = updated.volumePercent,
+                isAudioMuted = updated.isMuted,
+                snackbarMessage = if (updated.isMuted) "Sound muted" else "Sound ${updated.volumePercent}%",
+            )
+        }
+    }
+
+    fun onWebAudioMuteChanged(muted: Boolean) {
+        val current = deviceAudioSync.readState()
+        if (current.isMuted == muted) return
+        val updated = deviceAudioSync.setMuted(muted, showSystemUi = false)
+        _uiState.update {
+            it.copy(
+                deviceVolumePercent = updated.volumePercent,
+                isAudioMuted = updated.isMuted,
+            )
         }
     }
 

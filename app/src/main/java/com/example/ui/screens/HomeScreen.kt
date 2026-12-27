@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,9 +24,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material.icons.outlined.Share
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,8 +50,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,12 +77,14 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.FormatUtils
+import com.example.model.ChannelInfo
 import com.example.model.FeedUiState
 import com.example.model.HomeMode
 import com.example.model.VideoCategory
 import com.example.model.VideoItem
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.ShimmerVideoPlaceholder
+import com.example.ui.components.YouTubeWebSupport
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,10 +95,14 @@ fun HomeScreen(
     isRefreshing: Boolean,
     isExpandedScreen: Boolean,
     shortsPreview: List<VideoItem>,
+    watchedCount: Int = 0,
+    subscribedChannels: List<ChannelInfo> = emptyList(),
     youtubeWebUrl: String?,
     onConsumeWebUrl: () -> Unit,
     onToggleHomeMode: (HomeMode) -> Unit,
     onOpenExplore: () -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onOpenSubscribedChannel: (String) -> Unit = {},
     onSelectCategory: (VideoCategory) -> Unit,
     onRefresh: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
@@ -107,7 +119,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     var lastHomeUrl by remember {
-        mutableStateOf(com.example.ui.components.YouTubeWebSupport.topicUrlFor(selectedCategory))
+        mutableStateOf(YouTubeWebSupport.topicUrlFor(selectedCategory))
     }
 
     Column(
@@ -115,11 +127,11 @@ fun HomeScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        // Authentic YouTube horizontal filter chip strip linked directly to original YouTube pages
+        // Horizontal filter chip strip: For You (Personalized Watch History + Subscriptions) & Live Topic Pages
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 8.dp),
+                .padding(top = 4.dp, bottom = 6.dp),
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -129,6 +141,7 @@ fun HomeScreen(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .height(36.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenExplore)
@@ -154,6 +167,7 @@ fun HomeScreen(
                     color = if (selected) MaterialTheme.colorScheme.onBackground
                     else MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .height(36.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
@@ -181,46 +195,320 @@ fun HomeScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
-        // Single active WebView discipline: unmount heavy WebView when occluded by Player/Search
-        if (!isWebOccluded) {
-            val incomingUrl = youtubeWebUrl?.takeIf { it.isNotBlank() }
-            androidx.compose.runtime.LaunchedEffect(incomingUrl) {
-                if (incomingUrl != null) {
-                    lastHomeUrl = incomingUrl
-                }
-            }
-            OriginalYouTubeScreen(
-                requestedUrl = incomingUrl,
-                initialUrl = lastHomeUrl,
-                onConsumeRequestedUrl = onConsumeWebUrl,
-                onImportToCleanPlayer = onImportWebVideo,
-                hidePivotBar = true,
-                hideTopBar = true,
-                autoplayAllowed = false,
-                isOccluded = false,
-                interceptWatchNavigation = true,
-                interceptShortsNavigation = true,
-                redirectSignedOutEmptyHome = true,
-                onWatchVideoDetected = { videoId, _ -> onWatchVideoId(videoId) },
-                onShortsDetected = { shortId, _ -> onOpenShortById(shortId) },
-                onCurrentUrlChanged = { url ->
-                    if (!com.example.ui.components.YouTubeWebSupport.isWatchPageUrl(url) &&
-                        !com.example.ui.components.YouTubeWebSupport.isShortsPageUrl(url)
-                    ) {
-                        val normalized = url.trimEnd('/')
-                        if (normalized != "https://m.youtube.com" && normalized != "https://www.youtube.com") {
-                            lastHomeUrl = url
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
+        if (homeMode == HomeMode.APP_FEED) {
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
-            )
+                    .testTag("personalized_home_feed"),
+            ) {
+                when (feedState) {
+                    is FeedUiState.Loading -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 310.dp else 360.dp),
+                            contentPadding = PaddingValues(top = 12.dp, bottom = 112.dp, start = 12.dp, end = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(4) {
+                                ShimmerVideoPlaceholder()
+                            }
+                        }
+                    }
+
+                    is FeedUiState.Error -> {
+                        EmptyOrErrorYtFeed(
+                            title = "Could not load your feed",
+                            body = feedState.message,
+                            primaryLabel = "Search YouTube",
+                            onPrimary = onOpenSearch,
+                            secondaryLabel = "Retry",
+                            onSecondary = onRefresh,
+                        )
+                    }
+
+                    is FeedUiState.Success -> {
+                        val videos = feedState.videos
+                        if (videos.isEmpty()) {
+                            EmptyOrErrorYtFeed(
+                                title = "Build your For You feed",
+                                body = "Watch a video or subscribe to channels in PulsePlay — your personalized Home feed will update live.",
+                                primaryLabel = "Search videos",
+                                onPrimary = onOpenSearch,
+                                secondaryLabel = "Refresh",
+                                onSecondary = onRefresh,
+                            )
+                        } else {
+                            val topBatch = videos.take(3)
+                            val remainingBatch = videos.drop(3)
+
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = if (isExpandedScreen) 310.dp else 360.dp),
+                                contentPadding = PaddingValues(bottom = 116.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(20.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    PersonalizationHeader(
+                                        watchedCount = watchedCount,
+                                        subscribedChannels = subscribedChannels,
+                                        isRefreshing = isRefreshing,
+                                        onRefresh = onRefresh,
+                                        onOpenSearch = onOpenSearch,
+                                        onSwitchToWeb = { onToggleHomeMode(HomeMode.YOUTUBE_WEB) },
+                                        onOpenSubscribedChannel = onOpenSubscribedChannel,
+                                    )
+                                }
+
+                                items(topBatch, key = { it.videoId }) { video ->
+                                    YouTubeStyleVideoCard(
+                                        video = video,
+                                        showReasonBadge = true,
+                                        onPlay = { onPlayVideo(video) },
+                                        onToggleLike = { onToggleLike(video) },
+                                        onToggleSave = { onToggleSave(video) },
+                                        onAddToPlaylist = { onAddToPlaylist(video) },
+                                        onAddToQueue = { onAddToQueue(video) },
+                                        onDismiss = { onDismissVideo(video) },
+                                    )
+                                }
+
+                                if (shortsPreview.isNotEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        YouTubeShortsShelf(
+                                            shorts = shortsPreview.take(10),
+                                            onSelectShort = { item ->
+                                                onOpenShortById(item.videoId)
+                                            },
+                                            onViewAll = {
+                                                shortsPreview.firstOrNull()?.let(onOpenShort)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                items(remainingBatch, key = { it.videoId }) { video ->
+                                    YouTubeStyleVideoCard(
+                                        video = video,
+                                        showReasonBadge = true,
+                                        onPlay = { onPlayVideo(video) },
+                                        onToggleLike = { onToggleLike(video) },
+                                        onToggleSave = { onToggleSave(video) },
+                                        onAddToPlaylist = { onAddToPlaylist(video) },
+                                        onAddToQueue = { onAddToQueue(video) },
+                                        onDismiss = { onDismissVideo(video) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Single active WebView discipline: unmount heavy WebView when occluded by Player/Search
+            if (!isWebOccluded) {
+                val incomingUrl = youtubeWebUrl?.takeIf { it.isNotBlank() }
+                LaunchedEffect(incomingUrl) {
+                    if (incomingUrl != null) {
+                        lastHomeUrl = incomingUrl
+                    }
+                }
+                OriginalYouTubeScreen(
+                    requestedUrl = incomingUrl,
+                    initialUrl = lastHomeUrl,
+                    onConsumeRequestedUrl = onConsumeWebUrl,
+                    onImportToCleanPlayer = onImportWebVideo,
+                    hidePivotBar = true,
+                    hideTopBar = true,
+                    autoplayAllowed = false,
+                    isOccluded = false,
+                    interceptWatchNavigation = true,
+                    interceptShortsNavigation = true,
+                    redirectSignedOutEmptyHome = true,
+                    onWatchVideoDetected = { videoId, _ -> onWatchVideoId(videoId) },
+                    onShortsDetected = { shortId, _ -> onOpenShortById(shortId) },
+                    onCurrentUrlChanged = { url ->
+                        if (!YouTubeWebSupport.isWatchPageUrl(url) &&
+                            !YouTubeWebSupport.isShortsPageUrl(url)
+                        ) {
+                            val normalized = url.trimEnd('/')
+                            if (normalized != "https://m.youtube.com" && normalized != "https://www.youtube.com") {
+                                lastHomeUrl = url
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonalizationHeader(
+    watchedCount: Int,
+    subscribedChannels: List<ChannelInfo>,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onSwitchToWeb: () -> Unit,
+    onOpenSubscribedChannel: (String) -> Unit,
+) {
+    val subCount = subscribedChannels.size
+    val subtitle = when {
+        watchedCount > 0 && subCount > 0 ->
+            "Based on $watchedCount watched & $subCount app subscriptions"
+        subCount > 0 ->
+            "Fresh picks from your $subCount app subscriptions"
+        watchedCount > 0 ->
+            "Recommended from your $watchedCount watched videos"
+        else ->
+            "Watch videos or subscribe to tailor your Home feed"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .testTag("home_personalization_banner"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (watchedCount > 0 || subCount > 0) "Your personalized mix" else "Personalize Home",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !isRefreshing,
+                    modifier = Modifier.testTag("home_refresh_feed_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh personalized feed",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            onClick = if (watchedCount == 0 && subCount == 0) onOpenSearch else onSwitchToWeb,
+                        )
+                        .testTag("home_mode_switch_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (watchedCount == 0 && subCount == 0) Icons.Rounded.Search else Icons.Outlined.Language,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (watchedCount == 0 && subCount == 0) "Search" else "Web",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (subscribedChannels.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(subscribedChannels, key = { "home_sub_${it.channelId}" }) { channel ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onOpenSubscribedChannel(channel.channelId) }
+                            .testTag("home_sub_chip_${channel.channelId}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 6.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ChannelAvatar(
+                                initials = channel.initials,
+                                accentHex = channel.accentHex,
+                                size = 24.dp,
+                            )
+                            Text(
+                                text = channel.title,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -234,6 +522,7 @@ fun YouTubeStyleVideoCard(
     onAddToPlaylist: () -> Unit,
     onDismiss: () -> Unit,
     onAddToQueue: (() -> Unit)? = null,
+    showReasonBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -286,14 +575,38 @@ fun YouTubeStyleVideoCard(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
-            if (video.isWatched) {
+            if (video.resumePositionSeconds >= 5L) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color.Black.copy(alpha = 0.82f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = "Resume ${FormatUtils.formatSeconds(video.resumePositionSeconds)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            val progressFraction = video.watchedProgressFraction
+            if (progressFraction > 0f) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(MaterialTheme.colorScheme.primary),
-                )
+                        .height(3.5.dp)
+                        .align(Alignment.BottomStart)
+                        .background(Color.White.copy(alpha = 0.28f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .height(3.5.dp)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
             }
         }
 
@@ -329,6 +642,17 @@ fun YouTubeStyleVideoCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (showReasonBadge && !video.recommendationReason.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = video.recommendationReason,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (video.isSubscribed) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Box {
                 IconButton(
@@ -423,12 +747,13 @@ fun YouTubeStyleVideoCard(
 private fun YouTubeShortsShelf(
     shorts: List<VideoItem>,
     onSelectShort: (VideoItem) -> Unit,
+    onViewAll: () -> Unit = { shorts.firstOrNull()?.let(onSelectShort) },
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { shorts.firstOrNull()?.let(onSelectShort) }
+                .clickable(onClick = onViewAll)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,

@@ -21,7 +21,7 @@ enum class SubFilter(val label: String) {
 }
 
 enum class VideoCategory(val label: String) {
-    FOR_YOU("All"),
+    FOR_YOU("For You"),
     TRENDING("Trending"),
     TAMIL("Tamil"),
     MUSIC("Music"),
@@ -63,10 +63,20 @@ data class VideoItem(
     val isSavedLater: Boolean = false,
     val isSubscribed: Boolean = false,
     val isWatched: Boolean = false,
+    val resumePositionSeconds: Long = 0L,
+    val durationSeconds: Long = 0L,
     val accentHex: Long = 0xFFFF0000,
     val channelInitials: String = "YT",
     val source: VideoSource = VideoSource.RSS,
-)
+) {
+    val watchedProgressFraction: Float
+        get() = when {
+            durationSeconds > 0L && resumePositionSeconds > 0L ->
+                (resumePositionSeconds.toFloat() / durationSeconds.toFloat()).coerceIn(0.03f, 1f)
+            isWatched -> 1f
+            else -> 0f
+        }
+}
 
 enum class VideoSource {
     RSS,

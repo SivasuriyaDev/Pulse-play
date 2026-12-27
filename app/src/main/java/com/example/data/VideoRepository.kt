@@ -112,7 +112,7 @@ class VideoRepository(
                     .getOrDefault(emptyList())
             }
             val subscribedEntities = dao.getSubscriptionsSnapshot()
-            val subscribedChannels = subscribedEntities
+            val ucChannels = subscribedEntities
                 .filter { it.channelId.startsWith("UC") }
                 .map { sub ->
                     ChannelInfo(
@@ -125,22 +125,58 @@ class VideoRepository(
                         accentHex = sub.accentHex,
                     )
                 }
+            val nonUcSubscribedTitles = subscribedEntities
+                .filterNot { it.channelId.startsWith("UC") }
+                .map { it.channelTitle }
+                .filter { it.isNotBlank() && !it.equals("YouTube", ignoreCase = true) }
+                .distinct()
+                .take(4)
+
             val rssDeferred = async {
-                if (subscribedChannels.isEmpty()) {
+                if (ucChannels.isEmpty()) {
                     emptyList()
                 } else {
-                    runCatching { rssFetcher.fetchAllChannels(subscribedChannels, maxPerChannel = 8) }
+                    runCatching { rssFetcher.fetchAllChannels(ucChannels, maxPerChannel = 8) }
+                        .getOrDefault(emptyList())
+                }
+            }
+            val subSearchDeferred = async {
+                nonUcSubscribedTitles.flatMap { channelTitle ->
+                    runCatching { innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 8) }
+                        .getOrDefault(emptyList())
+                }
+            }
+            val recentHistory = dao.getWatchHistorySnapshot()
+            val historyQueries = recommendationEngine.buildSearchQueriesFromHistory(recentHistory, limit = 4)
+            val historySuggestionsDeferred = async {
+                historyQueries.flatMap { query ->
+                    runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
                         .getOrDefault(emptyList())
                 }
             }
 
-            val collected = apiDeferred.await() + innerTubeDeferred.await() + rssDeferred.await()
+            val collected = rssDeferred.await() +
+                subSearchDeferred.await() +
+                historySuggestionsDeferred.await() +
+                apiDeferred.await() +
+                innerTubeDeferred.await()
             val unique = collected.distinctBy { it.videoId }
             if (unique.isNotEmpty()) {
                 dao.upsertCachedVideos(unique)
             }
             unique.size
         }
+    }
+
+    suspend fun refreshSuggestionsForVideo(video: VideoItem): Int = withContext(Dispatchers.IO) {
+        val query = recommendationEngine.buildQueryForSingleVideo(video) ?: return@withContext 0
+        val related = runCatching {
+            innerTubeClient.search(query, regionCode = "IN", maxResults = 12)
+        }.getOrDefault(emptyList())
+        if (related.isNotEmpty()) {
+            dao.upsertCachedVideos(related)
+        }
+        related.size
     }
 
     suspend fun subscribeChannelByInput(rawInput: String): SubscriptionEntity? = withContext(Dispatchers.IO) {
@@ -309,6 +345,9 @@ class VideoRepository(
     }
 
     suspend fun recordWatch(video: VideoItem) {
+        val existing = dao.getWatchHistoryEntry(video.videoId)
+        val preservedResume = existing?.resumePositionSeconds ?: video.resumePositionSeconds
+        val preservedDuration = existing?.durationSeconds ?: video.durationSeconds
         dao.upsertWatchHistory(
             WatchHistoryEntity(
                 videoId = video.videoId,
@@ -318,11 +357,58 @@ class VideoRepository(
                 thumbnailUrl = video.thumbnailUrl,
                 categoryName = video.category.name,
                 viewCount = video.viewCount,
+                resumePositionSeconds = preservedResume,
+                durationSeconds = preservedDuration,
                 accentHex = video.accentHex,
                 channelInitials = video.channelInitials,
             ),
         )
         adjustInterest(video.category, delta = 1.2f)
+    }
+
+    suspend fun getResumePositionSeconds(videoId: String): Long {
+        return dao.getWatchHistoryEntry(videoId)?.resumePositionSeconds ?: 0L
+    }
+
+    suspend fun savePlaybackProgress(
+        video: VideoItem,
+        positionSeconds: Long,
+        durationSeconds: Long,
+    ) {
+        if (positionSeconds <= 0L && durationSeconds <= 0L) return
+        val safePos = positionSeconds.coerceAtLeast(0L)
+        val safeDuration = durationSeconds.coerceAtLeast(0L)
+        val isNearEnd = safeDuration > 15L &&
+            (safePos >= safeDuration - 8L || safePos >= (safeDuration * 0.96).toLong())
+        val normalizedResume = when {
+            isNearEnd -> 0L
+            safePos < 4L -> 0L
+            else -> safePos
+        }
+        val existing = dao.getWatchHistoryEntry(video.videoId)
+        if (existing != null) {
+            dao.updateWatchProgress(
+                videoId = video.videoId,
+                positionSeconds = normalizedResume,
+                durationSeconds = if (safeDuration > 0L) safeDuration else existing.durationSeconds,
+            )
+        } else {
+            dao.upsertWatchHistory(
+                WatchHistoryEntity(
+                    videoId = video.videoId,
+                    title = video.title,
+                    channelId = video.channelId,
+                    channelTitle = video.channelTitle,
+                    thumbnailUrl = video.thumbnailUrl,
+                    categoryName = video.category.name,
+                    viewCount = video.viewCount,
+                    resumePositionSeconds = normalizedResume,
+                    durationSeconds = safeDuration,
+                    accentHex = video.accentHex,
+                    channelInitials = video.channelInitials,
+                ),
+            )
+        }
     }
 
     suspend fun toggleLike(video: VideoItem) {
@@ -390,6 +476,22 @@ class VideoRepository(
                             ),
                             maxItems = 8,
                         )
+                    }.getOrDefault(emptyList())
+                    if (uploads.isNotEmpty()) {
+                        dao.upsertCachedVideos(uploads)
+                    } else if (channelTitle.isNotBlank() && !channelTitle.equals("YouTube", ignoreCase = true)) {
+                        val fallback = runCatching {
+                            innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 8)
+                        }.getOrDefault(emptyList())
+                        if (fallback.isNotEmpty()) {
+                            dao.upsertCachedVideos(fallback)
+                        }
+                    }
+                }
+            } else if (channelTitle.isNotBlank() && !channelTitle.equals("YouTube", ignoreCase = true)) {
+                withContext(Dispatchers.IO) {
+                    val uploads = runCatching {
+                        innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 8)
                     }.getOrDefault(emptyList())
                     if (uploads.isNotEmpty()) {
                         dao.upsertCachedVideos(uploads)

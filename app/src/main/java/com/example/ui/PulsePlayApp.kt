@@ -6,9 +6,11 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -61,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,14 +73,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
 import com.example.R
 import com.example.media.PlaybackForegroundService
 import com.example.model.AppTab
@@ -121,18 +129,18 @@ fun PulsePlayApp(
     }
 
     val activeVideoForService = feedData.activeVideo
-    val isPlayerOverlayForService = activeVideoForService != null && uiState.isPlayerExpanded
+    val isPlayerOverlayForService = activeVideoForService != null && (uiState.isPlayerExpanded || isInPipMode)
     val canKeepAudioForService = activeVideoForService != null &&
         !uiState.isPlayerExpanded &&
+        !isInPipMode &&
         uiState.backgroundPlayEnabled &&
-        (uiState.selectedTab == AppTab.SUBS || uiState.selectedTab == AppTab.YOU) &&
-        !uiState.isSearchOpen &&
-        uiState.commentsVideo == null
+        uiState.selectedTab != AppTab.SHORTS
     val isPlayerMountedForService = isPlayerOverlayForService || canKeepAudioForService
 
     LaunchedEffect(
         activeVideoForService?.videoId,
         activeVideoForService?.title,
+        activeVideoForService?.thumbnailUrl,
         uiState.backgroundPlayEnabled,
         uiState.isPlaybackPaused,
         isPlayerMountedForService,
@@ -150,14 +158,13 @@ fun PulsePlayApp(
                 askedNotificationPermission = true
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            if (hasNotifPerm) {
-                PlaybackForegroundService.startOrUpdate(
-                    context = context,
-                    title = activeVideoForService.title.ifBlank { "YouTube Video" },
-                    channelTitle = activeVideoForService.channelTitle,
-                    isPaused = uiState.isPlaybackPaused,
-                )
-            }
+            PlaybackForegroundService.startOrUpdate(
+                context = context,
+                title = activeVideoForService.title.ifBlank { "YouTube Video" },
+                channelTitle = activeVideoForService.channelTitle,
+                artworkUrl = activeVideoForService.thumbnailUrl,
+                isPaused = uiState.isPlaybackPaused,
+            )
         } else {
             PlaybackForegroundService.stop(context)
         }
@@ -176,14 +183,26 @@ fun PulsePlayApp(
     ) {
         val isExpandedScreen = maxWidth >= 600.dp
         val activeVideo = feedData.activeVideo
-        val isPlayerOverlayVisible = activeVideo != null && uiState.isPlayerExpanded
+        val isPlayerOverlayVisible = activeVideo != null && uiState.isPlayerExpanded && !isInPipMode
+        val isInAppMiniPip = activeVideo != null &&
+            !uiState.isPlayerExpanded &&
+            !isInPipMode &&
+            !uiState.audioOnlyMode &&
+            uiState.selectedTab != AppTab.SHORTS
+        val showAudioMiniBar = activeVideo != null &&
+            !uiState.isPlayerExpanded &&
+            !isInPipMode &&
+            !isInAppMiniPip
         val canKeepMinimizedWatchAudio = activeVideo != null &&
             !uiState.isPlayerExpanded &&
+            !isInPipMode &&
             uiState.backgroundPlayEnabled &&
-            (uiState.selectedTab == AppTab.SUBS || uiState.selectedTab == AppTab.YOU) &&
-            !uiState.isSearchOpen &&
-            uiState.commentsVideo == null
-        val isHomeOrShortsOccluded = isPlayerOverlayVisible || uiState.isSearchOpen || uiState.commentsVideo != null
+            uiState.selectedTab != AppTab.SHORTS
+        val isPlayerWebOccluded = !isPlayerOverlayVisible &&
+            !isInPipMode &&
+            !isInAppMiniPip &&
+            !(uiState.audioOnlyMode && uiState.backgroundPlayEnabled && uiState.selectedTab != AppTab.SHORTS)
+        val isHomeOrShortsOccluded = isPlayerOverlayVisible || isInPipMode || uiState.isSearchOpen || uiState.commentsVideo != null
 
         BackHandler(
             enabled = !uiState.isSearchOpen &&
@@ -296,9 +315,9 @@ fun PulsePlayApp(
                                     )
                                 }
                             }
-                            if (activeVideo != null && !uiState.isPlayerExpanded) {
+                            if (showAudioMiniBar) {
                                 MiniPlayerBar(
-                                    video = activeVideo,
+                                    video = activeVideo!!,
                                     onExpand = viewModel::expandPlayer,
                                     onClose = viewModel::closePlayer,
                                     isPaused = if (canKeepMinimizedWatchAudio) uiState.isPlaybackPaused else true,
@@ -346,10 +365,17 @@ fun PulsePlayApp(
                             isRefreshing = uiState.isRefreshing,
                             isExpandedScreen = isExpandedScreen,
                             shortsPreview = feedData.shortsFeed,
+                            watchedCount = feedData.watchHistoryVideos.size,
+                            subscribedChannels = feedData.subscribedChannels,
                             youtubeWebUrl = uiState.youtubeTargetUrl,
                             onConsumeWebUrl = viewModel::consumeYouTubeTargetUrl,
                             onToggleHomeMode = viewModel::setHomeMode,
                             onOpenExplore = { viewModel.setExploreOpen(true) },
+                            onOpenSearch = viewModel::openSearch,
+                            onOpenSubscribedChannel = { channelId ->
+                                viewModel.selectSubChannel(channelId)
+                                viewModel.selectTab(AppTab.SUBS)
+                            },
                             onSelectCategory = viewModel::selectCategory,
                             onRefresh = viewModel::refreshFeeds,
                             onPlayVideo = viewModel::openVideo,
@@ -379,6 +405,9 @@ fun PulsePlayApp(
                             onConsumeShortsUrl = viewModel::consumeShortsTargetUrl,
                             onOpenShortIdInPlayer = viewModel::openVideoById,
                             onSaveShortId = viewModel::saveShortById,
+                            isAudioMuted = uiState.isAudioMuted,
+                            onToggleMute = viewModel::toggleAudioMute,
+                            onWebAudioMuteChanged = viewModel::onWebAudioMuteChanged,
                             isWebOccluded = isHomeOrShortsOccluded,
                         )
 
@@ -459,9 +488,50 @@ fun PulsePlayApp(
             )
         }
 
-        // Full-Screen YouTube Watch Player (also stays alive in 1.dp audio container on Subs/You when Background Play is on)
-        if (isPlayerOverlayVisible || canKeepMinimizedWatchAudio) {
-            activeVideo?.let { video ->
+        // Unified Watch Player: Full-screen Watch, Draggable In-App Floating PiP, System Home PiP, or Audio-Only container
+        activeVideo?.let { video ->
+            val density = LocalDensity.current
+            val pipWidthDp = if (isExpandedScreen) 260.dp else 212.dp
+            val pipHeightDp = pipWidthDp * 9f / 16f
+            val edgePaddingPx = with(density) { 12.dp.toPx() }
+            val topClearancePx = WindowInsets.statusBars.getTop(density).toFloat() + with(density) { 12.dp.toPx() }
+            val bottomClearancePx = WindowInsets.navigationBars.getBottom(density).toFloat() +
+                with(density) { (if (isExpandedScreen) 20.dp else 70.dp).toPx() }
+            val pipWidthPx = with(density) { pipWidthDp.toPx() }
+            val pipHeightPx = with(density) { pipHeightDp.toPx() }
+            val maxOffsetX = (constraints.maxWidth.toFloat() - pipWidthPx - edgePaddingPx).coerceAtLeast(edgePaddingPx)
+            val maxOffsetY = (constraints.maxHeight.toFloat() - pipHeightPx - bottomClearancePx).coerceAtLeast(topClearancePx)
+            var pipOffsetX by remember(maxOffsetX) { mutableFloatStateOf(maxOffsetX) }
+            var pipOffsetY by remember(maxOffsetY) { mutableFloatStateOf(maxOffsetY) }
+            LaunchedEffect(maxOffsetX, maxOffsetY, topClearancePx) {
+                pipOffsetX = pipOffsetX.coerceIn(edgePaddingPx, maxOffsetX)
+                pipOffsetY = pipOffsetY.coerceIn(topClearancePx, maxOffsetY)
+            }
+
+            val playerContainerModifier = when {
+                isPlayerOverlayVisible || isInPipMode -> Modifier.fillMaxSize()
+                isInAppMiniPip -> Modifier
+                    .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
+                    .width(pipWidthDp)
+                    .height(pipHeightDp)
+                    .pointerInput(maxOffsetX, maxOffsetY, topClearancePx) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            pipOffsetX = (pipOffsetX + dragAmount.x).coerceIn(edgePaddingPx, maxOffsetX)
+                            pipOffsetY = (pipOffsetY + dragAmount.y).coerceIn(topClearancePx, maxOffsetY)
+                        }
+                    }
+                    .testTag("inapp_floating_pip_window")
+                else -> Modifier.size(1.dp).alpha(0f)
+            }
+
+            Surface(
+                modifier = playerContainerModifier,
+                shape = if (isInAppMiniPip) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
+                shadowElevation = if (isInAppMiniPip) 12.dp else 0.dp,
+                border = if (isInAppMiniPip) BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)) else null,
+                color = Color(0xFF0F0F0F),
+            ) {
                 PlayerScreen(
                     video = video,
                     upNextVideos = feedData.upNextVideos,
@@ -489,8 +559,11 @@ fun PulsePlayApp(
                     onPlayNextFromQueue = viewModel::playNextFromQueue,
                     onClearQueue = viewModel::clearQueue,
                     isInPipMode = isInPipMode,
+                    isInAppMiniPip = isInAppMiniPip,
+                    isWebOccluded = isPlayerWebOccluded,
                     isExpanded = isPlayerOverlayVisible,
                     backgroundPlayEnabled = uiState.backgroundPlayEnabled,
+                    autoPipEnabled = uiState.autoPipEnabled,
                     audioOnlyMode = uiState.audioOnlyMode,
                     isScreenLocked = uiState.isScreenLocked,
                     playbackSpeed = uiState.playbackSpeed,
@@ -499,6 +572,10 @@ fun PulsePlayApp(
                     seekTrigger = uiState.seekTrigger,
                     seekDeltaSeconds = uiState.seekDeltaSeconds,
                     playPauseTrigger = uiState.playPauseTrigger,
+                    desiredPausedCommand = uiState.desiredPausedCommand,
+                    resumeAtSeconds = uiState.activeResumeAtSeconds,
+                    deviceVolumePercent = uiState.deviceVolumePercent,
+                    isAudioMuted = uiState.isAudioMuted,
                     onToggleBackgroundPlay = viewModel::toggleBackgroundPlay,
                     onToggleAudioOnly = viewModel::toggleAudioOnlyMode,
                     onToggleScreenLock = viewModel::toggleScreenLock,
@@ -506,15 +583,18 @@ fun PulsePlayApp(
                     onToggleLoopVideo = viewModel::toggleLoopVideo,
                     onJumpSeconds = viewModel::jumpSeconds,
                     onTogglePlayPause = viewModel::togglePlayPause,
+                    onNativePlaybackStateChanged = viewModel::syncNativePlaybackPaused,
+                    onPlaybackProgress = viewModel::onVideoProgress,
+                    onRestartVideo = viewModel::restartActiveVideo,
+                    onSetVolumePercent = viewModel::setAppVolumePercent,
+                    onToggleMute = viewModel::toggleAudioMute,
+                    onWebAudioMuteChanged = viewModel::onWebAudioMuteChanged,
                     onShuffleQueue = viewModel::shuffleQueue,
                     onPlayQueueItem = viewModel::playQueueItem,
                     onSyncSmartQueue = { viewModel.syncSmartQueue(showToast = true) },
                     onVideoEnded = viewModel::onVideoPlaybackEnded,
-                    modifier = if (isPlayerOverlayVisible) {
-                        Modifier.fillMaxSize()
-                    } else {
-                        Modifier.size(1.dp).alpha(0f)
-                    },
+                    onExpandFromPip = viewModel::expandPlayer,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }

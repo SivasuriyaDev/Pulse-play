@@ -88,6 +88,9 @@ fun OriginalYouTubeScreen(
     hideTopBar: Boolean = true,
     autoplayAllowed: Boolean = true,
     allowBackgroundPlay: Boolean = false,
+    allowAutoPip: Boolean = true,
+    autoUnmute: Boolean = true,
+    compactPipMode: Boolean = false,
     isOccluded: Boolean = false,
     interceptWatchNavigation: Boolean = false,
     interceptShortsNavigation: Boolean = false,
@@ -98,12 +101,18 @@ fun OriginalYouTubeScreen(
     onCurrentUrlChanged: ((String) -> Unit)? = null,
     pauseTrigger: Int = 0,
     playPauseTrigger: Int = 0,
+    desiredPaused: Boolean? = null,
     scrollCommentsTrigger: Int = 0,
     playbackSpeed: Float = 1.0f,
     loopEnabled: Boolean = false,
     seekTrigger: Int = 0,
     seekDeltaSeconds: Int = 0,
+    resumeAtSeconds: Long = 0L,
+    isAudioMuted: Boolean = false,
     onVideoEnded: (() -> Unit)? = null,
+    onPlaybackStateChanged: ((Boolean) -> Unit)? = null,
+    onPlaybackProgress: ((positionSeconds: Long, durationSeconds: Long) -> Unit)? = null,
+    onWebAudioMuteChanged: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivityForYt() }
@@ -111,10 +120,17 @@ fun OriginalYouTubeScreen(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val latestBackgroundPlay by rememberUpdatedState(allowBackgroundPlay)
+    val latestAutoPip by rememberUpdatedState(allowAutoPip)
+    val latestCompactPip by rememberUpdatedState(compactPipMode)
     val latestOccluded by rememberUpdatedState(isOccluded)
     val latestSpeed by rememberUpdatedState(playbackSpeed)
     val latestLoop by rememberUpdatedState(loopEnabled)
+    val latestResumeAtSeconds by rememberUpdatedState(resumeAtSeconds)
+    val latestAudioMuted by rememberUpdatedState(isAudioMuted)
     val latestOnVideoEnded by rememberUpdatedState(onVideoEnded)
+    val latestOnPlaybackStateChanged by rememberUpdatedState(onPlaybackStateChanged)
+    val latestOnPlaybackProgress by rememberUpdatedState(onPlaybackProgress)
+    val latestOnWebAudioMuteChanged by rememberUpdatedState(onWebAudioMuteChanged)
     val latestRedirectEmptyHome by rememberUpdatedState(redirectSignedOutEmptyHome)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -136,33 +152,119 @@ fun OriginalYouTubeScreen(
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    val cleanupJs = remember(hidePivotBar, hideTopBar, autoplayAllowed) {
+    val cleanupJs = remember(hidePivotBar, hideTopBar, autoplayAllowed, autoUnmute, compactPipMode, allowBackgroundPlay) {
         YouTubeWebSupport.buildCleanupJs(
             hidePivotBar = hidePivotBar,
             hideTopBar = hideTopBar,
             disableInlinePreviews = !autoplayAllowed,
+            autoUnmute = autoUnmute,
+            compactPipMode = compactPipMode,
+            allowBackgroundPlay = allowBackgroundPlay,
         )
     }
 
-    fun applyPlaybackStateJs(view: WebView?, speed: Float, loop: Boolean) {
+    LaunchedEffect(allowBackgroundPlay, allowAutoPip, webViewRef) {
+        (webViewRef as? com.example.ui.components.BackgroundPlayWebView)?.allowBackgroundPlayback =
+            allowBackgroundPlay || allowAutoPip
+    }
+
+    fun applyPlaybackStateJs(
+        view: WebView?,
+        speed: Float,
+        loop: Boolean,
+        resumeSeconds: Long = latestResumeAtSeconds,
+        deviceMuted: Boolean = latestAudioMuted,
+    ) {
         view ?: return
         view.evaluateJavascript(
             """
             (function(){
+              window.__pulseResumeTarget = $resumeSeconds;
+              window.__pulseDeviceMuted = $deviceMuted;
+              if (!window.__pulseResumeAppliedMap) window.__pulseResumeAppliedMap = {};
+              function tryApplyResume(v) {
+                try {
+                  var target = window.__pulseResumeTarget || 0;
+                  if (target < 5) return;
+                  var isAd = !!document.querySelector('.html5-video-player.ad-showing');
+                  if (isAd) return;
+                  var key = (location.pathname + location.search) + '@' + target;
+                  if (window.__pulseResumeAppliedMap[key]) return;
+                  if (isFinite(v.duration) && v.duration > 10 && target < (v.duration - 6)) {
+                    if (Math.abs((v.currentTime || 0) - target) > 4) {
+                      v.currentTime = target;
+                    }
+                    window.__pulseResumeAppliedMap[key] = true;
+                  }
+                } catch(e){}
+              }
+              function reportProgress(v) {
+                try {
+                  var isAd = !!document.querySelector('.html5-video-player.ad-showing');
+                  if (isAd) return;
+                  if (window.PulseWatchEvents && window.PulseWatchEvents.onProgress && isFinite(v.duration) && v.duration > 10) {
+                    window.PulseWatchEvents.onProgress(Math.floor(v.currentTime || 0), Math.floor(v.duration || 0));
+                  }
+                } catch(e){}
+              }
+              window.__pulseSyncingMute = true;
               document.querySelectorAll('video').forEach(function(v){
                 try {
                   v.playbackRate = $speed;
                   v.loop = $loop;
+                  v.muted = $deviceMuted;
+                  if (!$deviceMuted && v.volume < 0.1) v.volume = 1.0;
+                  tryApplyResume(v);
                   if (!v.__pulseEndHook) {
                     v.__pulseEndHook = true;
+                    v.__pulseLastReportMs = 0;
+                    v.__pulseAudioReadyAt = Date.now() + 1400;
+                    v.addEventListener('loadedmetadata', function() { tryApplyResume(v); });
+                    v.addEventListener('canplay', function() { tryApplyResume(v); });
+                    v.addEventListener('playing', function() {
+                      v.__pulseAudioReadyAt = Math.min(v.__pulseAudioReadyAt || (Date.now() + 400), Date.now() + 400);
+                      tryApplyResume(v);
+                    });
+                    v.addEventListener('volumechange', function() {
+                      if (window.__pulseSyncingMute) return;
+                      if (Date.now() < (v.__pulseAudioReadyAt || 0)) return;
+                      var isAd = !!document.querySelector('.html5-video-player.ad-showing');
+                      if (isAd) return;
+                      if (window.PulseWatchEvents && window.PulseWatchEvents.onWebMuteChanged) {
+                        window.PulseWatchEvents.onWebMuteChanged(!!v.muted || v.volume < 0.02);
+                      }
+                    });
+                    v.addEventListener('timeupdate', function() {
+                      var now = Date.now();
+                      if (now - (v.__pulseLastReportMs || 0) >= 3000) {
+                        v.__pulseLastReportMs = now;
+                        reportProgress(v);
+                      }
+                    });
                     v.addEventListener('ended', function() {
+                      if (window.PulseWatchEvents && window.PulseWatchEvents.onProgress && isFinite(v.duration) && v.duration > 10) {
+                        window.PulseWatchEvents.onProgress(Math.floor(v.duration), Math.floor(v.duration));
+                      }
                       if (window.PulseWatchEvents && window.PulseWatchEvents.onEnded && !v.loop) {
                         window.PulseWatchEvents.onEnded();
+                      }
+                    });
+                    v.addEventListener('play', function() {
+                      tryApplyResume(v);
+                      if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
+                        window.PulseWatchEvents.onPlayState(false);
+                      }
+                    });
+                    v.addEventListener('pause', function() {
+                      reportProgress(v);
+                      if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
+                        window.PulseWatchEvents.onPlayState(true);
                       }
                     });
                   }
                 } catch(e){}
               });
+              setTimeout(function(){ window.__pulseSyncingMute = false; }, 140);
             })();
             """.trimIndent(),
             null,
@@ -207,15 +309,17 @@ fun OriginalYouTubeScreen(
 
     LaunchedEffect(playPauseTrigger) {
         if (playPauseTrigger > 0) {
-            webViewRef?.evaluateJavascript(
-                "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){v.play();}else{v.pause();}}catch(e){}});",
-                null,
-            )
+            val js = when (desiredPaused) {
+                true -> "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});"
+                false -> "document.querySelectorAll('video').forEach(function(v){try{v.muted=false;v.play();}catch(e){}});"
+                null -> "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){v.muted=false;v.play();}else{v.pause();}}catch(e){}});"
+            }
+            webViewRef?.evaluateJavascript(js, null)
         }
     }
 
-    LaunchedEffect(playbackSpeed, loopEnabled) {
-        applyPlaybackStateJs(webViewRef, playbackSpeed, loopEnabled)
+    LaunchedEffect(playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted) {
+        applyPlaybackStateJs(webViewRef, playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted)
     }
 
     LaunchedEffect(seekTrigger) {
@@ -251,6 +355,18 @@ fun OriginalYouTubeScreen(
 
     var lastCleanedUrl by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(cleanupJs, compactPipMode) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!isSignInUrl(wv.url ?: currentUrl)) {
+            runCatching {
+                wv.evaluateJavascript(cleanupJs, null)
+                if (compactPipMode && !isOccluded) {
+                    wv.onResume()
+                }
+            }
+        }
+    }
+
     LaunchedEffect(isOccluded) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (isOccluded) {
@@ -270,9 +386,17 @@ fun OriginalYouTubeScreen(
             val wv = webViewRef ?: return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    if (latestOnPlaybackProgress != null && wv.isAttachedToWindow) {
+                        runCatching {
+                            wv.evaluateJavascript(
+                                "(function(){var v=document.querySelector('video');if(v&&window.PulseWatchEvents&&window.PulseWatchEvents.onProgress&&isFinite(v.duration)&&v.duration>10){window.PulseWatchEvents.onProgress(Math.floor(v.currentTime||0),Math.floor(v.duration||0));}})();",
+                                null,
+                            )
+                        }
+                    }
                     val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                         activity?.isInPictureInPictureMode == true
-                    if (!inPip && !latestBackgroundPlay) {
+                    if (!inPip && !latestCompactPip && !latestBackgroundPlay && !latestAutoPip) {
                         runCatching { wv.onPause() }
                     }
                 }
@@ -340,7 +464,8 @@ fun OriginalYouTubeScreen(
                         .weight(1f)
                         .fillMaxWidth(),
                     factory = { ctx ->
-                        WebView(ctx).apply {
+                        com.example.ui.components.BackgroundPlayWebView(ctx).apply {
+                            allowBackgroundPlayback = latestBackgroundPlay || latestAutoPip
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -353,7 +478,7 @@ fun OriginalYouTubeScreen(
                                 autoplayAllowed = autoplayAllowed,
                                 useSoftwareLayer = rendererCrashCount > 0,
                             )
-                            if (latestOnVideoEnded != null) {
+                            if (latestOnVideoEnded != null || latestOnPlaybackStateChanged != null || latestOnPlaybackProgress != null || latestOnWebAudioMuteChanged != null) {
                                 registeredJsInterface = true
                                 addJavascriptInterface(
                                     object {
@@ -361,6 +486,27 @@ fun OriginalYouTubeScreen(
                                         fun onEnded() {
                                             mainHandler.post {
                                                 latestOnVideoEnded?.invoke()
+                                            }
+                                        }
+
+                                        @JavascriptInterface
+                                        fun onPlayState(paused: Boolean) {
+                                            mainHandler.post {
+                                                latestOnPlaybackStateChanged?.invoke(paused)
+                                            }
+                                        }
+
+                                        @JavascriptInterface
+                                        fun onProgress(positionSeconds: Long, durationSeconds: Long) {
+                                            mainHandler.post {
+                                                latestOnPlaybackProgress?.invoke(positionSeconds, durationSeconds)
+                                            }
+                                        }
+
+                                        @JavascriptInterface
+                                        fun onWebMuteChanged(muted: Boolean) {
+                                            mainHandler.post {
+                                                latestOnWebAudioMuteChanged?.invoke(muted)
                                             }
                                         }
                                     },

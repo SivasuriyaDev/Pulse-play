@@ -11,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BookmarkAdd
@@ -48,6 +53,7 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shuffle
@@ -58,6 +64,7 @@ import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -78,6 +85,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,9 +93,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +105,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -142,8 +154,11 @@ fun PlayerScreen(
     onPlayNextFromQueue: () -> Unit = {},
     onClearQueue: () -> Unit = {},
     isInPipMode: Boolean = false,
+    isInAppMiniPip: Boolean = false,
+    isWebOccluded: Boolean = false,
     isExpanded: Boolean = true,
     backgroundPlayEnabled: Boolean = true,
+    autoPipEnabled: Boolean = true,
     audioOnlyMode: Boolean = false,
     isScreenLocked: Boolean = false,
     playbackSpeed: Float = 1.0f,
@@ -152,6 +167,10 @@ fun PlayerScreen(
     seekTrigger: Int = 0,
     seekDeltaSeconds: Int = 0,
     playPauseTrigger: Int = 0,
+    desiredPausedCommand: Boolean? = null,
+    resumeAtSeconds: Long = 0L,
+    deviceVolumePercent: Int = 70,
+    isAudioMuted: Boolean = false,
     onToggleBackgroundPlay: () -> Unit = {},
     onToggleAudioOnly: () -> Unit = {},
     onToggleScreenLock: () -> Unit = {},
@@ -159,13 +178,22 @@ fun PlayerScreen(
     onToggleLoopVideo: () -> Unit = {},
     onJumpSeconds: (Int) -> Unit = {},
     onTogglePlayPause: () -> Unit = {},
+    onNativePlaybackStateChanged: (Boolean) -> Unit = {},
+    onPlaybackProgress: (videoId: String, positionSeconds: Long, durationSeconds: Long) -> Unit = { _, _, _ -> },
+    onRestartVideo: () -> Unit = {},
+    onSetVolumePercent: (Int) -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onWebAudioMuteChanged: (Boolean) -> Unit = {},
     onShuffleQueue: () -> Unit = {},
     onPlayQueueItem: (VideoItem) -> Unit = {},
     onSyncSmartQueue: () -> Unit = {},
     onVideoEnded: () -> Unit = {},
+    onExpandFromPip: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(enabled = isExpanded && !isInPipMode) {
+    val isCompactPip = isInPipMode || isInAppMiniPip
+
+    BackHandler(enabled = isExpanded && !isCompactPip) {
         if (isScreenLocked) {
             onToggleScreenLock()
         } else {
@@ -177,25 +205,41 @@ fun PlayerScreen(
     val activity = remember(context) { context.findComponentActivity() }
     var sleepMenuExpanded by remember { mutableStateOf(false) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
+    var soundSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
     var scrollCommentsTrigger by remember { mutableIntStateOf(0) }
     var requestedWatchUrl by remember { mutableStateOf<String?>(null) }
     var loadedWatchVideoId by remember { mutableStateOf(video.videoId) }
+    val latestLoadedWatchVideoId by rememberUpdatedState(loadedWatchVideoId)
+    val latestResumeAtSeconds by rememberUpdatedState(resumeAtSeconds)
+
+    fun watchUrlFor(videoId: String, startSeconds: Long): String {
+        return if (startSeconds >= 5L) {
+            "https://m.youtube.com/watch?v=$videoId&t=${startSeconds}s"
+        } else {
+            "https://m.youtube.com/watch?v=$videoId"
+        }
+    }
 
     LaunchedEffect(video.videoId) {
         if (video.videoId != loadedWatchVideoId) {
             loadedWatchVideoId = video.videoId
-            requestedWatchUrl = "https://m.youtube.com/watch?v=${video.videoId}"
+            requestedWatchUrl = watchUrlFor(video.videoId, latestResumeAtSeconds)
         }
     }
 
     fun enterPip() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+        val mainActivity = activity as? com.example.MainActivity
+        if (mainActivity != null) {
+            mainActivity.enterSystemPip()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
             runCatching {
-                val params = PictureInPictureParams.Builder()
+                val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(16, 9))
-                    .build()
-                activity.enterPictureInPictureMode(params)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    builder.setSeamlessResizeEnabled(true)
+                }
+                activity.enterPictureInPictureMode(builder.build())
             }
         }
     }
@@ -210,14 +254,14 @@ fun PlayerScreen(
         modifier = modifier
             .background(Color(0xFF0F0F0F))
             .then(
-                if (isInPipMode || !isExpanded) Modifier
+                if (isCompactPip || !isExpanded) Modifier
                 else Modifier
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars),
             )
             .testTag("player_screen"),
     ) {
-        if (isExpanded && !isInPipMode) {
+        if (isExpanded && !isCompactPip) {
             // Slim YouTube Watch header with Premium Controls: Audio Only, Screen Lock, Sleep Timer, PiP & Close
             Row(
                 modifier = Modifier
@@ -401,6 +445,25 @@ fun PlayerScreen(
                     }
                 }
                 item {
+                    val soundIcon = when {
+                        isAudioMuted || deviceVolumePercent == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                        deviceVolumePercent < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
+                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                    }
+                    val soundLabel = if (isAudioMuted || deviceVolumePercent == 0) {
+                        "Muted"
+                    } else {
+                        "Sound $deviceVolumePercent%"
+                    }
+                    YtWatchPill(
+                        icon = soundIcon,
+                        label = soundLabel,
+                        active = isAudioMuted || deviceVolumePercent == 0,
+                        onClick = { soundSheetOpen = true },
+                        testTag = "player_sound_pill",
+                    )
+                }
+                item {
                     YtWatchPill(
                         icon = Icons.Outlined.FastForward,
                         label = "Jump +30s",
@@ -441,6 +504,20 @@ fun PlayerScreen(
                         onClick = { queueSheetOpen = true },
                         testTag = "player_queue_pill",
                     )
+                }
+                if (resumeAtSeconds >= 5L) {
+                    item {
+                        YtWatchPill(
+                            icon = Icons.Outlined.Replay,
+                            label = "Resumed ${FormatUtils.formatSeconds(resumeAtSeconds)} · Restart",
+                            active = true,
+                            onClick = {
+                                onRestartVideo()
+                                onJumpSeconds(-100_000)
+                            },
+                            testTag = "player_restart_pill",
+                        )
+                    }
                 }
                 if (queueVideos.isNotEmpty()) {
                     item {
@@ -485,7 +562,7 @@ fun PlayerScreen(
         ) {
             OriginalYouTubeScreen(
                 requestedUrl = requestedWatchUrl,
-                initialUrl = "https://m.youtube.com/watch?v=${video.videoId}",
+                initialUrl = remember(video.videoId) { watchUrlFor(video.videoId, resumeAtSeconds) },
                 onConsumeRequestedUrl = { requestedWatchUrl = null },
                 onImportToCleanPlayer = { url ->
                     FormatUtils.extractYouTubeVideoId(url)?.let { id ->
@@ -499,9 +576,13 @@ fun PlayerScreen(
                 hideTopBar = true,
                 autoplayAllowed = autoplay,
                 allowBackgroundPlay = backgroundPlayEnabled,
+                allowAutoPip = autoPipEnabled,
+                autoUnmute = true,
+                compactPipMode = isCompactPip,
+                isOccluded = isWebOccluded,
                 interceptWatchNavigation = false,
                 interceptShortsNavigation = true,
-                backEnabled = isExpanded && !isInPipMode && !isScreenLocked,
+                backEnabled = isExpanded && !isCompactPip && !isScreenLocked,
                 onShortsDetected = { shortId, _ -> onOpenShortById(shortId) },
                 onCurrentUrlChanged = { url ->
                     if (YouTubeWebSupport.isWatchPageUrl(url)) {
@@ -514,34 +595,162 @@ fun PlayerScreen(
                 },
                 pauseTrigger = sleepTimerTriggerCount,
                 playPauseTrigger = playPauseTrigger,
+                desiredPaused = desiredPausedCommand,
                 scrollCommentsTrigger = scrollCommentsTrigger,
                 playbackSpeed = playbackSpeed,
                 loopEnabled = loopVideoEnabled,
                 seekTrigger = seekTrigger,
                 seekDeltaSeconds = seekDeltaSeconds,
+                resumeAtSeconds = resumeAtSeconds,
+                isAudioMuted = isAudioMuted,
                 onVideoEnded = onVideoEnded,
+                onPlaybackStateChanged = onNativePlaybackStateChanged,
+                onPlaybackProgress = { pos, dur ->
+                    onPlaybackProgress(latestLoadedWatchVideoId, pos, dur)
+                },
+                onWebAudioMuteChanged = onWebAudioMuteChanged,
                 modifier = Modifier.fillMaxSize(),
             )
 
+            // In-App Floating PiP overlay controls (Play/Pause, Expand, Close)
+            if (isInAppMiniPip) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.48f),
+                                0.40f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.45f),
+                            ),
+                        )
+                        .pointerInput(onExpandFromPip) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                var totalDrag = 0f
+                                var cancelled = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (change.isConsumed) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (!change.pressed) {
+                                        if (!cancelled && totalDrag < viewConfiguration.touchSlop) {
+                                            onExpandFromPip()
+                                        }
+                                        break
+                                    }
+                                    totalDrag += change.positionChange().getDistance()
+                                    if (totalDrag >= viewConfiguration.touchSlop) {
+                                        cancelled = true
+                                    }
+                                }
+                            }
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            onClick = onTogglePlayPause,
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(30.dp)
+                                .testTag("inapp_pip_play_pause"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isPlaybackPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = if (isPlaybackPaused) "Play" else "Pause",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                onClick = onExpandFromPip,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(30.dp)
+                                    .testTag("inapp_pip_expand"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInFull,
+                                        contentDescription = "Expand player",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = onClose,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(30.dp)
+                                    .testTag("inapp_pip_close"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.action_close),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = video.title,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
             // Premium Audio-Only Mode Card Overlay (keeps live stream running while hiding video viewport)
-            if (audioOnlyMode && !isInPipMode) {
+            if (audioOnlyMode && !isCompactPip) {
                 AudioOnlyOverlay(
                     video = video,
                     isPaused = isPlaybackPaused,
                     speedLabel = speedLabel,
                     loopEnabled = loopVideoEnabled,
                     hasNextInQueue = queueVideos.isNotEmpty(),
+                    deviceVolumePercent = deviceVolumePercent,
+                    isAudioMuted = isAudioMuted,
                     onTogglePlayPause = onTogglePlayPause,
                     onJumpBack = { onJumpSeconds(-10) },
                     onJumpAhead = { onJumpSeconds(30) },
                     onNext = onPlayNextFromQueue,
                     onToggleLoop = onToggleLoopVideo,
+                    onSetVolumePercent = onSetVolumePercent,
+                    onToggleMute = onToggleMute,
                     onSwitchToVideo = onToggleAudioOnly,
                 )
             }
 
             // Premium Touch Screen Lock Overlay
-            if (isScreenLocked && !isInPipMode) {
+            if (isScreenLocked && !isCompactPip) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -729,6 +938,107 @@ fun PlayerScreen(
             }
         }
     }
+    if (soundSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { soundSheetOpen = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            val effectivePercent = if (isAudioMuted) 0 else deviceVolumePercent
+            var sliderValue by remember(effectivePercent) { mutableFloatStateOf(effectivePercent.toFloat()) }
+            val volumeIcon = when {
+                isAudioMuted || effectivePercent == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                effectivePercent < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
+                else -> Icons.AutoMirrored.Rounded.VolumeUp
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = volumeIcon,
+                            contentDescription = "Sound level",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Device & App Sound",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Text(
+                                text = if (isAudioMuted || effectivePercent == 0) {
+                                    "Muted · Synced with device media volume"
+                                } else {
+                                    "${effectivePercent}% · Synced with device media volume"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onToggleMute,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("sound_sheet_mute_button"),
+                    ) {
+                        Text(if (isAudioMuted || effectivePercent == 0) "Unmute" else "Mute")
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Slider(
+                    value = sliderValue,
+                    onValueChange = { next ->
+                        sliderValue = next
+                        onSetVolumePercent(next.toInt())
+                    },
+                    valueRange = 0f..100f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sound_sheet_slider"),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(25, 50, 75, 100).forEach { preset ->
+                        val selected = !isAudioMuted && kotlin.math.abs(effectivePercent - preset) <= 4
+                        Surface(
+                            onClick = { onSetVolumePercent(preset) },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$preset%",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -738,11 +1048,15 @@ private fun AudioOnlyOverlay(
     speedLabel: String,
     loopEnabled: Boolean,
     hasNextInQueue: Boolean,
+    deviceVolumePercent: Int,
+    isAudioMuted: Boolean,
     onTogglePlayPause: () -> Unit,
     onJumpBack: () -> Unit,
     onJumpAhead: () -> Unit,
     onNext: () -> Unit,
     onToggleLoop: () -> Unit,
+    onSetVolumePercent: (Int) -> Unit,
+    onToggleMute: () -> Unit,
     onSwitchToVideo: () -> Unit,
 ) {
     Column(
@@ -807,7 +1121,36 @@ private fun AudioOnlyOverlay(
             color = Color.White.copy(alpha = 0.68f),
             maxLines = 1,
         )
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(0.86f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(onClick = onToggleMute) {
+                Icon(
+                    imageVector = when {
+                        isAudioMuted || deviceVolumePercent == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                        deviceVolumePercent < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
+                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                    },
+                    contentDescription = if (isAudioMuted) "Unmute" else "Mute",
+                    tint = Color.White,
+                )
+            }
+            Slider(
+                value = (if (isAudioMuted) 0 else deviceVolumePercent).toFloat(),
+                onValueChange = { onSetVolumePercent(it.toInt()) },
+                valueRange = 0f..100f,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (isAudioMuted) "Mute" else "$deviceVolumePercent%",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.85f),
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,

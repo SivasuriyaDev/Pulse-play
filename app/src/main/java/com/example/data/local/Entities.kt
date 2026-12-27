@@ -32,6 +32,8 @@ data class WatchHistoryEntity(
     val categoryName: String,
     val viewCount: Long,
     val watchedAtMillis: Long = System.currentTimeMillis(),
+    val resumePositionSeconds: Long = 0L,
+    val durationSeconds: Long = 0L,
     val accentHex: Long = 0xFFFF4557,
     val channelInitials: String = "PP",
 )

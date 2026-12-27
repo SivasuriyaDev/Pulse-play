@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
@@ -45,6 +47,9 @@ fun ShortsScreen(
     onConsumeShortsUrl: () -> Unit = {},
     onOpenShortIdInPlayer: (String) -> Unit = {},
     onSaveShortId: (String) -> Unit = {},
+    isAudioMuted: Boolean = false,
+    onToggleMute: () -> Unit = {},
+    onWebAudioMuteChanged: (Boolean) -> Unit = {},
     isWebOccluded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -77,6 +82,8 @@ fun ShortsScreen(
                 hideTopBar = true,
                 isOccluded = false,
                 interceptWatchNavigation = true,
+                isAudioMuted = isAudioMuted,
+                onWebAudioMuteChanged = onWebAudioMuteChanged,
                 onWatchVideoDetected = { videoId, _ -> onOpenShortIdInPlayer(videoId) },
                 onCurrentUrlChanged = { url ->
                     if (YouTubeWebSupport.isShortsPageUrl(url)) {
@@ -87,7 +94,7 @@ fun ShortsScreen(
             )
         }
 
-        // Sleek unobtrusive account-free pills to save/bookmark or open current Short in full Watch mode
+        // Sleek unobtrusive account-free pills to control synced sound, save Short, or open full Watch mode
         if (currentShortId != null && !isWebOccluded) {
             Row(
                 modifier = Modifier
@@ -95,6 +102,33 @@ fun ShortsScreen(
                     .padding(top = 10.dp, end = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Surface(
+                    onClick = onToggleMute,
+                    shape = RoundedCornerShape(50),
+                    color = if (isAudioMuted) Color(0xFFB71C1C).copy(alpha = 0.78f) else Color.Black.copy(alpha = 0.62f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("shorts_sound_pill"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isAudioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = if (isAudioMuted) "Unmute Shorts and device" else "Mute Shorts and device",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (isAudioMuted) "Muted" else "Sound",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                    }
+                }
                 Surface(
                     onClick = { onSaveShortId(currentShortId) },
                     shape = RoundedCornerShape(50),
