@@ -446,23 +446,10 @@ fun OriginalYouTubeScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("original_youtube_screen"),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (isLoading && progress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { progress / 100f },
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp),
-                )
-            }
-
+        Box(modifier = Modifier.fillMaxSize()) {
             key(webViewInstanceKey) {
                 AndroidView(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         com.example.ui.components.BackgroundPlayWebView(ctx).apply {
                             allowBackgroundPlayback = latestBackgroundPlay || latestAutoPip
@@ -476,7 +463,7 @@ fun OriginalYouTubeScreen(
                             YouTubeWebSupport.applyStandardWebSettings(
                                 this,
                                 autoplayAllowed = autoplayAllowed,
-                                useSoftwareLayer = rendererCrashCount > 0,
+                                useSoftwareLayer = false,
                             )
                             if (latestOnVideoEnded != null || latestOnPlaybackStateChanged != null || latestOnPlaybackProgress != null || latestOnWebAudioMuteChanged != null) {
                                 registeredJsInterface = true
@@ -687,6 +674,18 @@ fun OriginalYouTubeScreen(
                             jsInterfaceName = if (registeredJsInterface) "PulseWatchEvents" else null,
                         )
                     },
+                )
+            }
+
+            if (isLoading && progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .align(Alignment.TopCenter),
                 )
             }
         }
