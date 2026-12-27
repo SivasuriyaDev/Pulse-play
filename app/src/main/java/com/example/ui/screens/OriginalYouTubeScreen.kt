@@ -10,6 +10,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -21,6 +26,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -109,6 +115,8 @@ fun OriginalYouTubeScreen(
     seekDeltaSeconds: Int = 0,
     resumeAtSeconds: Long = 0L,
     isAudioMuted: Boolean = false,
+    zoomToFit: Boolean = false,
+    onToggleZoomToFit: (() -> Unit)? = null,
     adBlockerEnabled: Boolean = YouTubeWebSupport.adBlockerEnabled,
     onVideoEnded: (() -> Unit)? = null,
     onPlaybackStateChanged: ((Boolean) -> Unit)? = null,
@@ -128,6 +136,8 @@ fun OriginalYouTubeScreen(
     val latestLoop by rememberUpdatedState(loopEnabled)
     val latestResumeAtSeconds by rememberUpdatedState(resumeAtSeconds)
     val latestAudioMuted by rememberUpdatedState(isAudioMuted)
+    val latestZoomToFit by rememberUpdatedState(zoomToFit)
+    val latestOnToggleZoomToFit by rememberUpdatedState(onToggleZoomToFit)
     val latestAdBlockerEnabled by rememberUpdatedState(adBlockerEnabled)
     val latestOnVideoEnded by rememberUpdatedState(onVideoEnded)
     val latestOnPlaybackStateChanged by rememberUpdatedState(onPlaybackStateChanged)
@@ -152,7 +162,35 @@ fun OriginalYouTubeScreen(
     var rendererCrashCount by remember { mutableIntStateOf(0) }
 
     var customView by remember { mutableStateOf<View?>(null) }
+    var customVideoChild by remember { mutableStateOf<View?>(null) }
+    var customZoomPill by remember { mutableStateOf<TextView?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    fun applyZoomToFullscreenViews(enabled: Boolean) {
+        val videoChild = customVideoChild
+        val pill = customZoomPill
+        val wrapper = customView
+        if (videoChild != null && wrapper != null) {
+            val w = wrapper.width.toFloat()
+            val h = wrapper.height.toFloat()
+            val targetScale = if (enabled && w > 0f && h > 0f) {
+                val screenAspect = maxOf(w, h) / minOf(w, h).coerceAtLeast(1f)
+                val videoAspect = 16f / 9f
+                (screenAspect / videoAspect).coerceIn(1.0f, 1.45f)
+            } else {
+                1.0f
+            }
+            videoChild.animate()
+                .scaleX(targetScale)
+                .scaleY(targetScale)
+                .setDuration(180L)
+                .start()
+        }
+        if (pill != null) {
+            pill.text = if (enabled) "Fit" else "Zoom to fill"
+            pill.contentDescription = if (enabled) "Switch video to fit" else "Zoom video to fill screen"
+        }
+    }
 
     val cleanupJs = remember(hidePivotBar, hideTopBar, autoplayAllowed, autoUnmute, compactPipMode, allowBackgroundPlay, adBlockerEnabled) {
         YouTubeWebSupport.buildCleanupJs(
@@ -256,6 +294,7 @@ fun OriginalYouTubeScreen(
                       }
                     });
                     v.addEventListener('play', function() {
+                      v.__pulsePipResumeCount = 0;
                       tryApplyResume(v);
                       if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
                         window.PulseWatchEvents.onPlayState(false);
@@ -263,6 +302,36 @@ fun OriginalYouTubeScreen(
                     });
                     v.addEventListener('pause', function() {
                       reportProgress(v);
+                      var autoGuard = (window.__pulsePipMode || window.__pulseBackgroundPlay) &&
+                        !window.__pulseUserPaused &&
+                        !v.ended &&
+                        v.readyState >= 2;
+                      if (autoGuard) {
+                        var now = Date.now();
+                        if (!v.__pulsePipWindowStart || now - v.__pulsePipWindowStart > 3500) {
+                          v.__pulsePipWindowStart = now;
+                          v.__pulsePipResumeCount = 0;
+                        }
+                        if ((v.__pulsePipResumeCount || 0) < 4) {
+                          v.__pulsePipResumeCount = (v.__pulsePipResumeCount || 0) + 1;
+                          setTimeout(function() {
+                            try {
+                              if ((window.__pulsePipMode || window.__pulseBackgroundPlay) && !window.__pulseUserPaused && v.paused && !v.ended) {
+                                if (!window.__pulseDeviceMuted) v.muted = false;
+                                var p = v.play();
+                                if (p && p.catch) {
+                                  p.catch(function() {
+                                    if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
+                                      window.PulseWatchEvents.onPlayState(true);
+                                    }
+                                  });
+                                }
+                              }
+                            } catch(e){}
+                          }, 120);
+                          return;
+                        }
+                      }
                       if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
                         window.PulseWatchEvents.onPlayState(true);
                       }
@@ -284,6 +353,8 @@ fun OriginalYouTubeScreen(
         }
         customViewCallback?.onCustomViewHidden()
         customView = null
+        customVideoChild = null
+        customZoomPill = null
         customViewCallback = null
         activity?.let { act ->
             act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -298,6 +369,7 @@ fun OriginalYouTubeScreen(
         val wv = webViewRef
         if (wv != null && wv.url != url) {
             lastDispatchedUrl = url
+            wv.evaluateJavascript("window.__pulseUserPaused = false;", null)
             wv.loadUrl(url)
         }
         currentUrl = url
@@ -307,7 +379,7 @@ fun OriginalYouTubeScreen(
     LaunchedEffect(pauseTrigger) {
         if (pauseTrigger > 0) {
             webViewRef?.evaluateJavascript(
-                "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
+                "window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
                 null,
             )
         }
@@ -316,9 +388,9 @@ fun OriginalYouTubeScreen(
     LaunchedEffect(playPauseTrigger) {
         if (playPauseTrigger > 0) {
             val js = when (desiredPaused) {
-                true -> "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});"
-                false -> "document.querySelectorAll('video').forEach(function(v){try{if(!window.__pulseDeviceMuted)v.muted=false;v.play();}catch(e){}});"
-                null -> "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){if(!window.__pulseDeviceMuted)v.muted=false;v.play();}else{v.pause();}}catch(e){}});"
+                true -> "window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});"
+                false -> "window.__pulseUserPaused = false; document.querySelectorAll('video').forEach(function(v){try{v.__pulsePipResumeCount=0;if(!window.__pulseDeviceMuted)v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}});"
+                null -> "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){window.__pulseUserPaused=false;v.__pulsePipResumeCount=0;if(!window.__pulseDeviceMuted)v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}else{window.__pulseUserPaused=true;v.pause();}}catch(e){}});"
             }
             webViewRef?.evaluateJavascript(js, null)
         }
@@ -326,6 +398,11 @@ fun OriginalYouTubeScreen(
 
     LaunchedEffect(playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted) {
         applyPlaybackStateJs(webViewRef, playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted)
+    }
+
+    LaunchedEffect(zoomToFit) {
+        webViewRef?.evaluateJavascript(YouTubeWebSupport.buildZoomToFitJs(zoomToFit), null)
+        applyZoomToFullscreenViews(zoomToFit)
     }
 
     LaunchedEffect(seekTrigger) {
@@ -361,7 +438,7 @@ fun OriginalYouTubeScreen(
 
     var lastCleanedUrl by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(cleanupJs, compactPipMode, desiredPaused) {
+    LaunchedEffect(cleanupJs, compactPipMode) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!isSignInUrl(wv.url ?: currentUrl)) {
             runCatching {
@@ -369,16 +446,20 @@ fun OriginalYouTubeScreen(
                 if (!isOccluded) {
                     wv.onResume()
                     val shouldResumeInPip = compactPipMode && desiredPaused != true
-                    val refreshJs = """
+                    val pipSyncJs = """
                         (function(){
                           try {
-                            window.dispatchEvent(new Event('resize'));
+                            window.__pulsePipMode = $compactPipMode;
+                            if ($compactPipMode) {
+                              window.__pulseUserPaused = ${desiredPaused == true};
+                            }
                             if ($shouldResumeInPip) {
                               document.querySelectorAll('video').forEach(function(v){
                                 try {
                                   v.style.opacity = '1';
                                   v.style.visibility = 'visible';
-                                  if (v.paused && v.readyState > 0) {
+                                  v.__pulsePipResumeCount = 0;
+                                  if (v.paused && v.readyState > 0 && !v.ended) {
                                     if (!window.__pulseDeviceMuted) v.muted = false;
                                     var p = v.play();
                                     if (p && p.catch) p.catch(function(){});
@@ -389,14 +470,13 @@ fun OriginalYouTubeScreen(
                           } catch(e){}
                         })();
                     """.trimIndent()
-                    wv.evaluateJavascript(refreshJs, null)
-                    if (compactPipMode) {
-                        kotlinx.coroutines.delay(260)
+                    wv.evaluateJavascript(pipSyncJs, null)
+                    if (compactPipMode && shouldResumeInPip) {
+                        kotlinx.coroutines.delay(320)
                         val activeWv = webViewRef
-                        if (activeWv === wv && activeWv.isAttachedToWindow) {
+                        if (activeWv === wv && activeWv.isAttachedToWindow && !latestOccluded) {
                             activeWv.onResume()
-                            activeWv.evaluateJavascript(cleanupJs, null)
-                            activeWv.evaluateJavascript(refreshJs, null)
+                            activeWv.evaluateJavascript(pipSyncJs, null)
                         }
                     }
                 }
@@ -409,7 +489,7 @@ fun OriginalYouTubeScreen(
         if (isOccluded) {
             runCatching {
                 if (wv.isAttachedToWindow) {
-                    wv.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});", null)
+                    wv.evaluateJavascript("window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});", null)
                 }
                 wv.onPause()
             }
@@ -594,6 +674,7 @@ fun OriginalYouTubeScreen(
                                     canGoBack = view?.canGoBack() == true
                                     if (!isSignInUrl(url)) {
                                         view?.evaluateJavascript(cleanupJs, null)
+                                        view?.evaluateJavascript(YouTubeWebSupport.buildZoomToFitJs(latestZoomToFit), null)
                                         applyPlaybackStateJs(view, latestSpeed, latestLoop)
                                         if (latestRedirectEmptyHome) {
                                             view?.evaluateJavascript(emptyHomeGuardJs(), null)
@@ -618,6 +699,7 @@ fun OriginalYouTubeScreen(
                                     if (!isSignInUrl(url) && url != null && url != lastCleanedUrl) {
                                         lastCleanedUrl = url
                                         view?.evaluateJavascript(cleanupJs, null)
+                                        view?.evaluateJavascript(YouTubeWebSupport.buildZoomToFitJs(latestZoomToFit), null)
                                         applyPlaybackStateJs(view, latestSpeed, latestLoop)
                                         if (latestRedirectEmptyHome) {
                                             view?.evaluateJavascript(emptyHomeGuardJs(), null)
@@ -679,16 +761,116 @@ fun OriginalYouTubeScreen(
                                         callback?.onCustomViewHidden()
                                         return
                                     }
-                                    customView = view
-                                    customViewCallback = callback
-                                    val decor = activity?.window?.decorView as? FrameLayout
-                                    decor?.addView(
+                                    val density = ctx.resources.displayMetrics.density
+                                    val minTouchPx = (48f * density).toInt()
+                                    val padHPx = (14f * density).toInt()
+                                    val padVPx = (8f * density).toInt()
+                                    val marginPx = (16f * density).toInt()
+
+                                    var localZoomEnabled = latestZoomToFit
+                                    val scaleDetector = ScaleGestureDetector(
+                                        ctx,
+                                        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                                val factor = detector.scaleFactor
+                                                if (factor > 1.06f && !localZoomEnabled) {
+                                                    localZoomEnabled = true
+                                                    applyZoomToFullscreenViews(true)
+                                                    webViewRef?.evaluateJavascript(
+                                                        YouTubeWebSupport.buildZoomToFitJs(true),
+                                                        null,
+                                                    )
+                                                    latestOnToggleZoomToFit?.invoke()
+                                                    return true
+                                                } else if (factor < 0.94f && localZoomEnabled) {
+                                                    localZoomEnabled = false
+                                                    applyZoomToFullscreenViews(false)
+                                                    webViewRef?.evaluateJavascript(
+                                                        YouTubeWebSupport.buildZoomToFitJs(false),
+                                                        null,
+                                                    )
+                                                    latestOnToggleZoomToFit?.invoke()
+                                                    return true
+                                                }
+                                                return false
+                                            }
+                                        },
+                                    )
+
+                                    val wrapper = object : FrameLayout(ctx) {
+                                        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                                            if (ev.pointerCount >= 2) {
+                                                scaleDetector.onTouchEvent(ev)
+                                            }
+                                            return super.dispatchTouchEvent(ev)
+                                        }
+                                    }.apply {
+                                        setBackgroundColor(AndroidColor.BLACK)
+                                        clipChildren = true
+                                        clipToPadding = true
+                                    }
+                                    wrapper.addView(
                                         view,
                                         FrameLayout.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                         ),
                                     )
+
+                                    val pill = TextView(ctx).apply {
+                                        text = if (localZoomEnabled) "Fit" else "Zoom to fill"
+                                        contentDescription = if (localZoomEnabled) "Switch video to fit" else "Zoom video to fill screen"
+                                        setTextColor(AndroidColor.WHITE)
+                                        textSize = 12.5f
+                                        gravity = Gravity.CENTER
+                                        minWidth = minTouchPx
+                                        minHeight = minTouchPx
+                                        setPadding(padHPx, padVPx, padHPx, padVPx)
+                                        background = GradientDrawable().apply {
+                                            shape = GradientDrawable.RECTANGLE
+                                            cornerRadius = 24f * density
+                                            setColor(AndroidColor.argb(150, 18, 18, 18))
+                                            setStroke((1f * density).toInt().coerceAtLeast(1), AndroidColor.argb(80, 255, 255, 255))
+                                        }
+                                        setOnClickListener {
+                                            localZoomEnabled = !localZoomEnabled
+                                            applyZoomToFullscreenViews(localZoomEnabled)
+                                            webViewRef?.evaluateJavascript(
+                                                YouTubeWebSupport.buildZoomToFitJs(localZoomEnabled),
+                                                null,
+                                            )
+                                            latestOnToggleZoomToFit?.invoke()
+                                        }
+                                    }
+                                    val pillParams = FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                                        Gravity.TOP or Gravity.END,
+                                    ).apply {
+                                        topMargin = marginPx
+                                        marginEnd = marginPx
+                                    }
+                                    wrapper.addView(pill, pillParams)
+
+                                    customView = wrapper
+                                    customVideoChild = view
+                                    customZoomPill = pill
+                                    customViewCallback = callback
+                                    val decor = activity?.window?.decorView as? FrameLayout
+                                    decor?.addView(
+                                        wrapper,
+                                        FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ),
+                                    )
+                                    wrapper.post {
+                                        applyZoomToFullscreenViews(localZoomEnabled)
+                                        webViewRef?.evaluateJavascript(
+                                            YouTubeWebSupport.buildZoomToFitJs(localZoomEnabled),
+                                            null,
+                                        )
+                                    }
                                     activity?.let { act ->
                                         act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                                         val controller =

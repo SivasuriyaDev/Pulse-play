@@ -62,6 +62,7 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.RepeatOneOn
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -207,6 +209,7 @@ fun PlayerScreen(
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var soundSheetOpen by remember { mutableStateOf(false) }
     var queueSheetOpen by remember { mutableStateOf(false) }
+    var zoomToFitEnabled by remember { mutableStateOf(false) }
     var scrollCommentsTrigger by remember { mutableIntStateOf(0) }
     var requestedWatchUrl by remember { mutableStateOf<String?>(null) }
     var loadedWatchVideoId by remember { mutableStateOf(video.videoId) }
@@ -482,6 +485,15 @@ fun PlayerScreen(
                 }
                 item {
                     YtWatchPill(
+                        icon = if (zoomToFitEnabled) Icons.Rounded.ZoomOutMap else Icons.Rounded.FitScreen,
+                        label = if (zoomToFitEnabled) "Zoom: Fill" else "Zoom to fit",
+                        active = zoomToFitEnabled,
+                        onClick = { zoomToFitEnabled = !zoomToFitEnabled },
+                        testTag = "player_zoom_fit_pill",
+                    )
+                }
+                item {
+                    YtWatchPill(
                         icon = Icons.Outlined.Headphones,
                         label = if (backgroundPlayEnabled) "Bg Play On" else "Bg Play Off",
                         active = backgroundPlayEnabled,
@@ -603,6 +615,8 @@ fun PlayerScreen(
                 seekDeltaSeconds = seekDeltaSeconds,
                 resumeAtSeconds = resumeAtSeconds,
                 isAudioMuted = isAudioMuted,
+                zoomToFit = zoomToFitEnabled,
+                onToggleZoomToFit = { zoomToFitEnabled = !zoomToFitEnabled },
                 onVideoEnded = onVideoEnded,
                 onPlaybackStateChanged = onNativePlaybackStateChanged,
                 onPlaybackProgress = { pos, dur ->

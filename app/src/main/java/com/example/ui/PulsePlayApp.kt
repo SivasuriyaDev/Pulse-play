@@ -137,6 +137,9 @@ fun PulsePlayApp(
         uiState.selectedTab != AppTab.SHORTS
     val isPlayerMountedForService = isPlayerOverlayForService || canKeepAudioForService
 
+    val shouldRunForegroundService = activeVideoForService != null &&
+        (isInPipMode || (uiState.backgroundPlayEnabled && isPlayerMountedForService))
+
     LaunchedEffect(
         activeVideoForService?.videoId,
         activeVideoForService?.title,
@@ -144,8 +147,9 @@ fun PulsePlayApp(
         uiState.backgroundPlayEnabled,
         uiState.isPlaybackPaused,
         isPlayerMountedForService,
+        isInPipMode,
     ) {
-        if (activeVideoForService != null && uiState.backgroundPlayEnabled && isPlayerMountedForService) {
+        if (shouldRunForegroundService && activeVideoForService != null) {
             val hasNotifPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 ContextCompat.checkSelfPermission(
                     context,
