@@ -216,7 +216,24 @@ fun OriginalYouTubeScreen(
               window.__pulseResumeTarget = $resumeSeconds;
               window.__pulseDeviceMuted = $deviceMuted;
               window.__pulseDesiredSpeed = $speed;
+              window.__pulseAutoplayAllowed = $autoplayAllowed;
               if (!window.__pulseResumeAppliedMap) window.__pulseResumeAppliedMap = {};
+              if (!window.__pulseAutoStartMap) window.__pulseAutoStartMap = {};
+              if (!window.__pulseUserInteractHook) {
+                window.__pulseUserInteractHook = true;
+                var markInteract = function() { window.__pulseLastUserInteractMs = Date.now(); };
+                document.addEventListener('touchstart', markInteract, { capture: true, passive: true });
+                document.addEventListener('pointerdown', markInteract, { capture: true, passive: true });
+                document.addEventListener('mousedown', markInteract, { capture: true, passive: true });
+                document.addEventListener('click', markInteract, { capture: true, passive: true });
+                document.addEventListener('keydown', markInteract, { capture: true, passive: true });
+              }
+              function clearPipResumeTimer() {
+                if (window.__pulsePipResumeTimer) {
+                  clearTimeout(window.__pulsePipResumeTimer);
+                  window.__pulsePipResumeTimer = null;
+                }
+              }
               function tryApplyResume(v) {
                 try {
                   var target = window.__pulseResumeTarget || 0;
@@ -233,6 +250,20 @@ fun OriginalYouTubeScreen(
                     }
                     window.__pulseResumeAppliedMap[key] = true;
                   }
+                } catch(e){}
+              }
+              function tryFastAutoStart(v) {
+                try {
+                  if (!window.__pulseAutoplayAllowed || window.__pulseUserPaused || window.__pulseExplicitStop) return;
+                  if (!v.paused || v.ended || v.readyState < 2) return;
+                  if ((location.pathname || '').indexOf('/watch') !== 0) return;
+                  var qs = new URLSearchParams(location.search || '');
+                  var vid = qs.get('v') || location.href;
+                  if (window.__pulseAutoStartMap[vid]) return;
+                  window.__pulseAutoStartMap[vid] = true;
+                  if (!window.__pulseDeviceMuted) v.muted = false;
+                  var p = v.play();
+                  if (p && p.catch) p.catch(function(){});
                 } catch(e){}
               }
               function reportProgress(v) {
@@ -252,12 +283,19 @@ fun OriginalYouTubeScreen(
                   v.muted = $deviceMuted;
                   if (!$deviceMuted && v.volume < 0.1) v.volume = 1.0;
                   tryApplyResume(v);
+                  tryFastAutoStart(v);
                   if (!v.__pulseEndHook) {
                     v.__pulseEndHook = true;
                     v.__pulseLastReportMs = 0;
                     v.__pulseAudioReadyAt = Date.now() + 1400;
-                    v.addEventListener('loadedmetadata', function() { tryApplyResume(v); });
-                    v.addEventListener('canplay', function() { tryApplyResume(v); });
+                    v.addEventListener('loadedmetadata', function() {
+                      tryApplyResume(v);
+                      tryFastAutoStart(v);
+                    });
+                    v.addEventListener('canplay', function() {
+                      tryApplyResume(v);
+                      tryFastAutoStart(v);
+                    });
                     v.addEventListener('playing', function() {
                       v.__pulseAudioReadyAt = Math.min(v.__pulseAudioReadyAt || (Date.now() + 400), Date.now() + 400);
                       tryApplyResume(v);
@@ -279,6 +317,7 @@ fun OriginalYouTubeScreen(
                       }
                     });
                     v.addEventListener('ended', function() {
+                      clearPipResumeTimer();
                       if (window.PulseWatchEvents && window.PulseWatchEvents.onProgress && isFinite(v.duration) && v.duration > 10) {
                         window.PulseWatchEvents.onProgress(Math.floor(v.duration), Math.floor(v.duration));
                       }
@@ -287,29 +326,46 @@ fun OriginalYouTubeScreen(
                       }
                     });
                     v.addEventListener('play', function() {
+                      clearPipResumeTimer();
                       v.__pulsePipResumeCount = 0;
+                      if (!window.__pulseExplicitStop) {
+                        window.__pulseUserPaused = false;
+                      }
                       tryApplyResume(v);
                       if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
                         window.PulseWatchEvents.onPlayState(false);
                       }
                     });
                     v.addEventListener('pause', function() {
+                      clearPipResumeTimer();
                       reportProgress(v);
-                      var autoGuard = (window.__pulsePipMode || window.__pulseBackgroundPlay) &&
-                        !window.__pulseUserPaused &&
-                        !v.ended &&
-                        v.readyState >= 2;
-                      if (autoGuard) {
-                        var now = Date.now();
+                      var now = Date.now();
+                      var userInteractedRecently = (now - (window.__pulseLastUserInteractMs || 0)) < 1400;
+                      var recentPipTransition = !!window.__pulsePipMode && (now - (window.__pulsePipTransitionMs || 0)) < 2500;
+                      var recentVisBlock = (!!window.__pulseBackgroundPlay || !!window.__pulsePipMode) && (now - (window.__pulseLastVisibilityBlockMs || 0)) < 1800;
+                      var isRealUserPause = !!window.__pulseUserPaused || !!window.__pulseExplicitStop || userInteractedRecently || (!recentPipTransition && !recentVisBlock);
+                      if (isRealUserPause) {
+                        window.__pulseUserPaused = true;
+                        if (window.PulseWatchEvents && window.PulseWatchEvents.onPlayState) {
+                          window.PulseWatchEvents.onPlayState(true);
+                        }
+                        return;
+                      }
+                      if (!v.ended && v.readyState >= 2) {
                         if (!v.__pulsePipWindowStart || now - v.__pulsePipWindowStart > 3500) {
                           v.__pulsePipWindowStart = now;
                           v.__pulsePipResumeCount = 0;
                         }
-                        if ((v.__pulsePipResumeCount || 0) < 4) {
+                        if ((v.__pulsePipResumeCount || 0) < 3) {
                           v.__pulsePipResumeCount = (v.__pulsePipResumeCount || 0) + 1;
-                          setTimeout(function() {
+                          window.__pulsePipResumeTimer = setTimeout(function() {
+                            window.__pulsePipResumeTimer = null;
                             try {
-                              if ((window.__pulsePipMode || window.__pulseBackgroundPlay) && !window.__pulseUserPaused && v.paused && !v.ended) {
+                              if ((window.__pulsePipMode || window.__pulseBackgroundPlay) &&
+                                  !window.__pulseUserPaused &&
+                                  !window.__pulseExplicitStop &&
+                                  v.paused &&
+                                  !v.ended) {
                                 if (!window.__pulseDeviceMuted) v.muted = false;
                                 var p = v.play();
                                 if (p && p.catch) {
@@ -361,7 +417,10 @@ fun OriginalYouTubeScreen(
         val wv = webViewRef
         if (wv != null && wv.url != url) {
             lastDispatchedUrl = url
-            wv.evaluateJavascript("window.__pulseUserPaused = false;", null)
+            wv.evaluateJavascript(
+                "window.__pulseUserPaused = false; window.__pulseExplicitStop = false; if(window.__pulsePipResumeTimer){clearTimeout(window.__pulsePipResumeTimer);window.__pulsePipResumeTimer=null;}",
+                null,
+            )
             wv.loadUrl(url)
         }
         currentUrl = url
@@ -371,7 +430,7 @@ fun OriginalYouTubeScreen(
     LaunchedEffect(pauseTrigger) {
         if (pauseTrigger > 0) {
             webViewRef?.evaluateJavascript(
-                "window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
+                "(function(){window.__pulseUserPaused=true;window.__pulseExplicitStop=true;if(window.__pulsePipResumeTimer){clearTimeout(window.__pulsePipResumeTimer);window.__pulsePipResumeTimer=null;}document.querySelectorAll('video,audio').forEach(function(v){try{v.pause();}catch(e){}});})();",
                 null,
             )
         }
@@ -380,16 +439,19 @@ fun OriginalYouTubeScreen(
     LaunchedEffect(playPauseTrigger) {
         if (playPauseTrigger > 0) {
             val js = when (desiredPaused) {
-                true -> "window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});"
-                false -> "window.__pulseUserPaused = false; document.querySelectorAll('video').forEach(function(v){try{v.__pulsePipResumeCount=0;if(!window.__pulseDeviceMuted)v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}});"
-                null -> "document.querySelectorAll('video').forEach(function(v){try{if(v.paused){window.__pulseUserPaused=false;v.__pulsePipResumeCount=0;if(!window.__pulseDeviceMuted)v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}else{window.__pulseUserPaused=true;v.pause();}}catch(e){}});"
+                true -> "(function(){window.__pulseUserPaused=true;window.__pulseExplicitStop=true;if(window.__pulsePipResumeTimer){clearTimeout(window.__pulsePipResumeTimer);window.__pulsePipResumeTimer=null;}document.querySelectorAll('video,audio').forEach(function(v){try{v.pause();}catch(e){}});})();"
+                false -> "(function(){window.__pulseUserPaused=false;window.__pulseExplicitStop=false;document.querySelectorAll('video').forEach(function(v){try{v.__pulsePipResumeCount=0;if(!window.__pulseDeviceMuted)v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}});})();"
+                null -> "(function(){document.querySelectorAll('video').forEach(function(v){try{if(v.paused){window.__pulseUserPaused=false;window.__pulseExplicitStop=false;v.__pulsePipResumeCount=0;if(!window.__pulseDeviceMuted)v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}else{window.__pulseUserPaused=true;window.__pulseExplicitStop=true;if(window.__pulsePipResumeTimer){clearTimeout(window.__pulsePipResumeTimer);window.__pulsePipResumeTimer=null;}v.pause();}}catch(e){}});})();"
             }
             webViewRef?.evaluateJavascript(js, null)
         }
     }
 
     LaunchedEffect(playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted) {
-        applyPlaybackStateJs(webViewRef, playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted)
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!wv.url.isNullOrBlank() && wv.url != "about:blank") {
+            applyPlaybackStateJs(wv, playbackSpeed, loopEnabled, resumeAtSeconds, isAudioMuted)
+        }
     }
 
     LaunchedEffect(zoomToFit) {
@@ -452,7 +514,10 @@ fun OriginalYouTubeScreen(
                           try {
                             window.__pulsePipMode = $compactPipMode;
                             if ($compactPipMode) {
-                              window.__pulseUserPaused = ${desiredPaused == true};
+                              window.__pulsePipTransitionMs = Date.now();
+                              if (${desiredPaused == true}) {
+                                window.__pulseUserPaused = true;
+                              }
                               try { window.scrollTo(0, 0); } catch(e){}
                             }
                             if ($shouldResumeInPip) {
@@ -461,7 +526,7 @@ fun OriginalYouTubeScreen(
                                   v.style.opacity = '1';
                                   v.style.visibility = 'visible';
                                   v.__pulsePipResumeCount = 0;
-                                  if (v.paused && v.readyState >= 1 && !v.ended) {
+                                  if (!window.__pulseUserPaused && !window.__pulseExplicitStop && v.paused && v.readyState >= 1 && !v.ended) {
                                     if (!window.__pulseDeviceMuted) v.muted = false;
                                     var p = v.play();
                                     if (p && p.catch) p.catch(function(){});
@@ -475,8 +540,8 @@ fun OriginalYouTubeScreen(
                     wv.evaluateJavascript(pipSyncJs, null)
                     if (compactPipMode && shouldResumeInPip) {
                         var keepAliveTicks = 0
-                        while (keepAliveTicks < 8) {
-                            kotlinx.coroutines.delay(if (keepAliveTicks == 0) 280L else 1500L)
+                        while (keepAliveTicks < 4) {
+                            kotlinx.coroutines.delay(if (keepAliveTicks == 0) 280L else 900L)
                             val activeWv = webViewRef ?: break
                             if (activeWv !== wv || !activeWv.isAttachedToWindow || latestOccluded || !latestCompactPip) break
                             if (keepAliveTicks == 0) {
@@ -493,7 +558,8 @@ fun OriginalYouTubeScreen(
                                       try {
                                         v.style.opacity = '1';
                                         v.style.visibility = 'visible';
-                                        if (!window.__pulseUserPaused && v.paused && v.readyState >= 1 && !v.ended) {
+                                        var recentTap = (Date.now() - (window.__pulseLastUserInteractMs || 0)) < 1400;
+                                        if (!window.__pulseUserPaused && !window.__pulseExplicitStop && !recentTap && v.paused && v.readyState >= 1 && !v.ended) {
                                           if (!window.__pulseDeviceMuted) v.muted = false;
                                           var p = v.play();
                                           if (p && p.catch) p.catch(function(){});
@@ -518,7 +584,10 @@ fun OriginalYouTubeScreen(
         if (isOccluded) {
             runCatching {
                 if (wv.isAttachedToWindow) {
-                    wv.evaluateJavascript("window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});", null)
+                    wv.evaluateJavascript(
+                        "(function(){window.__pulseUserPaused=true;window.__pulseExplicitStop=true;if(window.__pulsePipResumeTimer){clearTimeout(window.__pulsePipResumeTimer);window.__pulsePipResumeTimer=null;}document.querySelectorAll('video,audio').forEach(function(v){try{v.pause();}catch(e){}});})();",
+                        null,
+                    )
                 }
                 wv.onPause()
             }

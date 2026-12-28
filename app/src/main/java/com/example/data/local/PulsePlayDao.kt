@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface PulsePlayDao {
     // Cached videos
-    @Query("SELECT * FROM cached_videos ORDER BY publishedAtMillis DESC")
+    @Query("SELECT * FROM cached_videos ORDER BY publishedAtMillis DESC LIMIT 300")
     fun observeCachedVideos(): Flow<List<CachedVideoEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -90,6 +90,16 @@ interface PulsePlayDao {
 
     @Query("UPDATE subscriptions SET lastSeenAtMillis = :seenAtMillis WHERE channelId = :channelId")
     suspend fun markSubscriptionSeen(channelId: String, seenAtMillis: Long = System.currentTimeMillis())
+
+    @androidx.room.Transaction
+    suspend fun updateAvatarsBatch(avatarsByChannelId: Map<String, String>) {
+        avatarsByChannelId.forEach { (channelId, avatarUrl) ->
+            if (channelId.isNotBlank() && avatarUrl.isNotBlank()) {
+                updateSubscriptionAvatar(channelId, avatarUrl)
+                updateCachedChannelAvatar(channelId, avatarUrl)
+            }
+        }
+    }
 
     // Playlists
     @Query("SELECT * FROM playlists ORDER BY createdAtMillis DESC")

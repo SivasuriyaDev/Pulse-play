@@ -31,10 +31,16 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -49,9 +55,16 @@ class VideoRepository(
     val preferences: PreferencesManager,
     val recommendationEngine: RecommendationEngine = RecommendationEngine(),
 ) {
+    private val httpDispatcher = Dispatcher().apply {
+        maxRequests = 40
+        maxRequestsPerHost = 12
+    }
+
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .dispatcher(httpDispatcher)
+        .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
         .build()
 
     private val rssFetcher = YouTubeRssFetcher(okHttpClient)
@@ -59,6 +72,25 @@ class VideoRepository(
     private val oEmbedClient = YouTubeOEmbedClient(okHttpClient)
     private val suggestClient = YouTubeSuggestClient(okHttpClient)
     private val refreshCycle = AtomicInteger(0)
+    private val avatarLookupCooldown = ConcurrentHashMap<String, Long>()
+    private val avatarCooldownDurationMs = 15L * 60_000L
+
+    /**
+     * Quietly warms up DNS and TLS connections to YouTube's mobile watch & thumbnail hosts
+     * so the user's first video tap connects much faster.
+     */
+    suspend fun warmUpNetwork() = withContext(Dispatchers.IO) {
+        coroutineScope {
+            listOf("https://m.youtube.com/favicon.ico", "https://i.ytimg.com/generate_204").forEach { url ->
+                async {
+                    runCatching {
+                        val req = Request.Builder().url(url).head().build()
+                        okHttpClient.newCall(req).execute().close()
+                    }
+                }
+            }
+        }
+    }
 
     private val youTubeApi: YouTubeDataApi by lazy {
         val moshi = Moshi.Builder()
@@ -132,8 +164,11 @@ class VideoRepository(
                     innerTubeClient.fetchHomeAndTrending(regionCode = "IN", refreshSeed = cycle)
                 }.getOrDefault(emptyList())
             }
-            val ucChannels = rankedSubs
+            // Fast path: fetch top 12 affinity-ranked channels in the foreground batch so
+            // app startup & refresh finish quickly even with 30-100+ subscriptions.
+            val priorityUcChannels = rankedSubs
                 .filter { it.channelId.startsWith("UC") }
+                .take(12)
                 .map { sub ->
                     ChannelInfo(
                         channelId = sub.channelId,
@@ -143,6 +178,7 @@ class VideoRepository(
                             .getOrDefault(VideoCategory.TRENDING),
                         initials = sub.initials,
                         accentHex = sub.accentHex,
+                        avatarUrl = sub.avatarUrl,
                     )
                 }
             val nonUcSubscribedTitles = rankedSubs
@@ -150,42 +186,42 @@ class VideoRepository(
                 .map { it.channelTitle }
                 .filter { it.isNotBlank() && !it.equals("YouTube", ignoreCase = true) }
                 .distinct()
-                .take(5)
+                .take(3)
 
             val rssDeferred = async {
-                if (ucChannels.isEmpty()) {
+                if (priorityUcChannels.isEmpty()) {
                     emptyList()
                 } else {
-                    runCatching { rssFetcher.fetchAllChannels(ucChannels, maxPerChannel = 8) }
+                    runCatching { rssFetcher.fetchAllChannels(priorityUcChannels, maxPerChannel = 6) }
                         .getOrDefault(emptyList())
                 }
             }
             val subSearchDeferred = nonUcSubscribedTitles.map { channelTitle ->
                 async {
-                    runCatching { innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 8) }
+                    runCatching { innerTubeClient.search(channelTitle, regionCode = "IN", maxResults = 6) }
                         .getOrDefault(emptyList())
                 }
             }
             val historyQueries = recommendationEngine.buildSearchQueriesFromHistory(
                 recentHistory = recentHistory,
-                limit = 4,
+                limit = 3,
                 refreshSeed = cycle,
             )
             val contentTypeQueries = recommendationEngine.buildContentTypeQueries(
                 subscriptions = rankedSubs,
                 cached = cachedSnapshot,
-                limit = 4,
+                limit = 3,
                 refreshSeed = cycle,
             ).filterNot { q -> historyQueries.any { it.equals(q, ignoreCase = true) } }
             val historySuggestionsDeferred = historyQueries.map { query ->
                 async {
-                    runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
+                    runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 8) }
                         .getOrDefault(emptyList())
                 }
             }
             val contentTypeDeferred = contentTypeQueries.map { query ->
                 async {
-                    runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 10) }
+                    runCatching { innerTubeClient.search(query, regionCode = "IN", maxResults = 8) }
                         .getOrDefault(emptyList())
                 }
             }
@@ -197,31 +233,7 @@ class VideoRepository(
                 apiDeferred.await() +
                 innerTubeDeferred.await()
             val unique = collected.distinctBy { it.videoId }
-            val existingAvatarByChannel = buildMap<String, String> {
-                cachedSnapshot.forEach { entity ->
-                    if (entity.channelAvatarUrl.isNotBlank()) {
-                        put(entity.channelId, entity.channelAvatarUrl)
-                    }
-                }
-                rankedSubs.forEach { sub ->
-                    if (sub.avatarUrl.isNotBlank()) {
-                        put(sub.channelId, sub.avatarUrl)
-                    }
-                }
-                unique.forEach { entity ->
-                    if (entity.channelAvatarUrl.isNotBlank()) {
-                        put(entity.channelId, entity.channelAvatarUrl)
-                    }
-                }
-            }
-            val enrichedUnique = unique.map { entity ->
-                if (entity.channelAvatarUrl.isNotBlank()) {
-                    entity
-                } else {
-                    val knownAvatar = existingAvatarByChannel[entity.channelId].orEmpty()
-                    if (knownAvatar.isNotBlank()) entity.copy(channelAvatarUrl = knownAvatar) else entity
-                }
-            }
+            val enrichedUnique = attachKnownAvatars(unique, cachedSnapshot, rankedSubs)
             val newIds = enrichedUnique.asSequence()
                 .map { it.videoId }
                 .filter { it !in existingIds }
@@ -230,36 +242,142 @@ class VideoRepository(
                 dao.upsertCachedVideos(enrichedUnique)
             }
 
-            // Backfill missing real channel logos for subscribed channels in parallel
-            val missingAvatarSubs = rankedSubs.filter { it.avatarUrl.isBlank() }
-            if (missingAvatarSubs.isNotEmpty()) {
-                missingAvatarSubs.map { sub ->
-                    async {
-                        val known = existingAvatarByChannel[sub.channelId].orEmpty()
-                        val resolvedUrl = known.ifBlank {
-                            if (sub.channelId.startsWith("UC")) {
-                                runCatching { innerTubeClient.fetchChannelAvatarUrl(sub.channelId) }
-                                    .getOrNull()
-                                    .orEmpty()
-                            } else {
-                                runCatching { oEmbedClient.resolveChannelWithAvatar(sub.handle)?.avatarUrl }
-                                    .getOrNull()
-                                    .orEmpty()
-                            }
-                        }
-                        if (resolvedUrl.isNotBlank()) {
-                            dao.updateSubscriptionAvatar(sub.channelId, resolvedUrl)
-                            dao.updateCachedChannelAvatar(sub.channelId, resolvedUrl)
-                        }
-                    }
-                }.awaitAll()
-            }
-
             FeedRefreshResult(
                 totalFetched = enrichedUnique.size,
                 newVideoIds = newIds,
                 refreshSeed = cycle,
             )
+        }
+    }
+
+    /**
+     * Non-blocking phase 2 sync: loads remaining subscribed channels (beyond the top 12
+     * priority batch) and backfills missing channel logos in a single batched Room transaction.
+     */
+    suspend fun syncRemainingSubscriptionsAndAvatars(refreshSeed: Int): Int = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val subscribedEntities = dao.getSubscriptionsSnapshot()
+            if (subscribedEntities.isEmpty()) return@coroutineScope 0
+            val recentHistory = dao.getWatchHistorySnapshot()
+            val cachedSnapshot = dao.getCachedVideosSnapshot()
+            val rankedSubs = recommendationEngine.rankChannelsByWatchAffinity(
+                subscriptions = subscribedEntities,
+                watchHistory = recentHistory,
+                cached = cachedSnapshot,
+            )
+
+            // Rotate through remaining UC channels in bounded batches of 24 so even 100+ subs stay smooth
+            val remainingUc = rankedSubs.filter { it.channelId.startsWith("UC") }.drop(12)
+            val batchUc = if (remainingUc.size <= 24) {
+                remainingUc
+            } else {
+                val start = ((refreshSeed * 24) % remainingUc.size).coerceAtLeast(0)
+                List(24) { idx -> remainingUc[(start + idx) % remainingUc.size] }
+            }
+
+            var fetchedCount = 0
+            if (batchUc.isNotEmpty()) {
+                val infoList = batchUc.map { sub ->
+                    ChannelInfo(
+                        channelId = sub.channelId,
+                        title = sub.channelTitle,
+                        handle = sub.handle,
+                        category = runCatching { VideoCategory.valueOf(sub.categoryName) }
+                            .getOrDefault(VideoCategory.TRENDING),
+                        initials = sub.initials,
+                        accentHex = sub.accentHex,
+                        avatarUrl = sub.avatarUrl,
+                    )
+                }
+                val extraUploads = runCatching { rssFetcher.fetchAllChannels(infoList, maxPerChannel = 5) }
+                    .getOrDefault(emptyList())
+                if (extraUploads.isNotEmpty()) {
+                    val enriched = attachKnownAvatars(extraUploads, cachedSnapshot, rankedSubs)
+                    dao.upsertCachedVideos(enriched)
+                    fetchedCount = enriched.size
+                }
+            }
+
+            // Backfill up to 8 missing logos per sync using a single transactional DB commit
+            val now = System.currentTimeMillis()
+            val existingAvatarByChannel = buildAvatarLookup(cachedSnapshot, rankedSubs, emptyList())
+            val immediateBackfill = mutableMapOf<String, String>()
+            val needsNetworkLookup = mutableListOf<SubscriptionEntity>()
+            for (sub in rankedSubs) {
+                if (sub.avatarUrl.isNotBlank()) continue
+                val cachedUrl = existingAvatarByChannel[sub.channelId].orEmpty()
+                if (cachedUrl.isNotBlank()) {
+                    immediateBackfill[sub.channelId] = cachedUrl
+                } else {
+                    val lastTried = avatarLookupCooldown[sub.channelId] ?: 0L
+                    if (now - lastTried >= avatarCooldownDurationMs) {
+                        needsNetworkLookup.add(sub)
+                    }
+                }
+            }
+
+            val avatarSemaphore = Semaphore(permits = 4)
+            val fetchedAvatars = needsNetworkLookup.take(8).map { sub ->
+                async {
+                    avatarSemaphore.withPermit {
+                        avatarLookupCooldown[sub.channelId] = now
+                        val resolvedUrl = if (sub.channelId.startsWith("UC")) {
+                            runCatching { innerTubeClient.fetchChannelAvatarUrl(sub.channelId) }
+                                .getOrNull()
+                                .orEmpty()
+                        } else {
+                            runCatching { oEmbedClient.resolveChannelWithAvatar(sub.handle)?.avatarUrl }
+                                .getOrNull()
+                                .orEmpty()
+                        }
+                        if (resolvedUrl.isNotBlank()) sub.channelId to resolvedUrl else null
+                    }
+                }
+            }.awaitAll().filterNotNull().toMap()
+
+            val allAvatarUpdates = immediateBackfill + fetchedAvatars
+            if (allAvatarUpdates.isNotEmpty()) {
+                dao.updateAvatarsBatch(allAvatarUpdates)
+            }
+            fetchedCount
+        }
+    }
+
+    private fun buildAvatarLookup(
+        cachedSnapshot: List<CachedVideoEntity>,
+        rankedSubs: List<SubscriptionEntity>,
+        freshVideos: List<CachedVideoEntity>,
+    ): Map<String, String> = buildMap {
+        cachedSnapshot.forEach { entity ->
+            if (entity.channelAvatarUrl.isNotBlank()) {
+                put(entity.channelId, entity.channelAvatarUrl)
+            }
+        }
+        rankedSubs.forEach { sub ->
+            if (sub.avatarUrl.isNotBlank()) {
+                put(sub.channelId, sub.avatarUrl)
+            }
+        }
+        freshVideos.forEach { entity ->
+            if (entity.channelAvatarUrl.isNotBlank()) {
+                put(entity.channelId, entity.channelAvatarUrl)
+            }
+        }
+    }
+
+    private fun attachKnownAvatars(
+        videos: List<CachedVideoEntity>,
+        cachedSnapshot: List<CachedVideoEntity>,
+        rankedSubs: List<SubscriptionEntity>,
+    ): List<CachedVideoEntity> {
+        val lookup = buildAvatarLookup(cachedSnapshot, rankedSubs, videos)
+        return videos.map { entity ->
+            if (entity.channelAvatarUrl.isNotBlank()) {
+                entity
+            } else {
+                val knownAvatar = lookup[entity.channelId].orEmpty()
+                if (knownAvatar.isNotBlank()) entity.copy(channelAvatarUrl = knownAvatar) else entity
+            }
         }
     }
 

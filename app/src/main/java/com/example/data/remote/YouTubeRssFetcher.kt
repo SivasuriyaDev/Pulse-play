@@ -27,7 +27,7 @@ class YouTubeRssFetcher(
         channels: List<ChannelInfo> = CuratedChannels.all,
         maxPerChannel: Int = 8,
     ): List<CachedVideoEntity> = coroutineScope {
-        val semaphore = Semaphore(permits = 6)
+        val semaphore = Semaphore(permits = 10)
         channels.map { channel ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {

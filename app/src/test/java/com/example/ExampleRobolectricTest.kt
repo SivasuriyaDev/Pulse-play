@@ -241,5 +241,35 @@ class ExampleRobolectricTest {
       client.extractChannelAvatarFromBrowseJson(pageHeaderJson),
     )
   }
+
+  @Test
+  fun `early ad block skips heavy next endpoint and strips encoding headers on rewritten player json`() {
+    val earlyJs = YouTubeWebSupport.buildEarlyAdBlockJs(enabled = true)
+    assertFalse("Must not intercept multi-MB /youtubei/v1/next payload", earlyJs.contains("/youtubei/v1/next"))
+    assertTrue(earlyJs.contains("cleanHeaders.delete('content-encoding')"))
+    assertTrue(earlyJs.contains("cleanHeaders.delete('content-length')"))
+    assertTrue(earlyJs.contains("if (!stripAdProps(data)) return resp;"))
+  }
+
+  @Test
+  fun `cleanup js avoids innerText reflow thrashing and records visibility block timestamp`() {
+    val cleanupJs = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      allowBackgroundPlay = true,
+    )
+    assertFalse("Must use textContent instead of reflow-forcing innerText", cleanupJs.contains(".innerText"))
+    assertTrue(cleanupJs.contains("window.__pulseLastVisibilityBlockMs = Date.now();"))
+    assertTrue(cleanupJs.contains("if (!hasCandidate) return;"))
+
+    val pauseJs = YouTubeWebSupport.buildCleanupJs(
+      hidePivotBar = true,
+      hideTopBar = true,
+      pauseVideos = true,
+    )
+    assertTrue(pauseJs.contains("document.querySelectorAll('video,audio')"))
+    assertTrue(pauseJs.contains("clearTimeout(window.__pulsePipResumeTimer)"))
+  }
 }
+
 

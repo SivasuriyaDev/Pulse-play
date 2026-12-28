@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -161,6 +163,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     private var suggestJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var watchSuggestJob: Job? = null
+    private var backgroundSyncJob: Job? = null
 
     private val feedUiKeyFlow = _uiState
         .map {
@@ -188,7 +191,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
         LocalDbSnapshot(cached, saved, subs, history, interests, emptyList())
     }.combine(repository.dismissedFlow) { snapshot, dismissed ->
         snapshot.copy(dismissed = dismissed)
-    }
+    }.conflate().debounce(40L)
 
     val feedData: StateFlow<DerivedFeedData> = combine(
         dbSnapshotFlow,
@@ -236,22 +239,26 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
             refreshSeed = state.refreshSeed,
         )
 
-        val homeRanked = repository.recommendationEngine.buildRankedFeed(
-            cached = db.cached,
-            categoryFilter = state.selectedCategory,
-            subscribedIds = subscribedIds,
-            subscribedChannelTitles = subscribedChannelTitles,
-            subscribedChannels = rankedSubs,
-            likedIds = likedIds,
-            savedIds = savedIds,
-            watchedIds = watchedIds,
-            dismissedIds = dismissedIds,
-            interests = interestMap,
-            likedAndWatchedTitles = tasteTitles,
-            recentHistory = db.history,
-            prioritizedNewVideoIds = state.freshVideoIds,
-            refreshSeed = state.refreshSeed,
-        )
+        val homeRanked = if (state.selectedCategory == VideoCategory.FOR_YOU && interestMap.isEmpty()) {
+            allRanked
+        } else {
+            repository.recommendationEngine.buildRankedFeed(
+                cached = db.cached,
+                categoryFilter = state.selectedCategory,
+                subscribedIds = subscribedIds,
+                subscribedChannelTitles = subscribedChannelTitles,
+                subscribedChannels = rankedSubs,
+                likedIds = likedIds,
+                savedIds = savedIds,
+                watchedIds = watchedIds,
+                dismissedIds = dismissedIds,
+                interests = interestMap,
+                likedAndWatchedTitles = tasteTitles,
+                recentHistory = db.history,
+                prioritizedNewVideoIds = state.freshVideoIds,
+                refreshSeed = state.refreshSeed,
+            )
+        }
 
         val trendingTopics = repository.recommendationEngine.extractTrendingTopics(
             cached = db.cached,
@@ -482,6 +489,10 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                     _uiState.update { it.copy(totalBlockedCount = total) }
                 }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.ui.components.YouTubeWebSupport.warmUp(application)
+            repository.warmUpNetwork()
+        }
         viewModelScope.launch {
             repository.ensureDefaultSubscriptions()
             refreshFeeds()
@@ -539,6 +550,13 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                         else -> it.snackbarMessage
                     },
                 )
+            }
+            // Phase 2: fetch remaining subscriptions & backfill missing logos without blocking UI
+            backgroundSyncJob?.cancel()
+            backgroundSyncJob = viewModelScope.launch {
+                runCatching {
+                    repository.syncRemainingSubscriptionsAndAvatars(result.refreshSeed)
+                }
             }
         }
     }
@@ -695,6 +713,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 isPlayerExpanded = true,
                 isSearchOpen = false,
                 isPlaybackPaused = false,
+                desiredPausedCommand = false,
                 isScreenLocked = false,
                 snackbarMessage = if (cachedResume >= 5L) {
                     "Resuming from ${FormatUtils.formatSeconds(cachedResume)}"
@@ -758,6 +777,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 isPlayerExpanded = true,
                 isSearchOpen = false,
                 isPlaybackPaused = false,
+                desiredPausedCommand = false,
                 isScreenLocked = false,
                 snackbarMessage = if (cachedResume >= 5L) {
                     "Resuming from ${FormatUtils.formatSeconds(cachedResume)}"
@@ -802,6 +822,7 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
                 activeVideoSnapshot = initial,
                 activeResumeAtSeconds = cachedResume,
                 isPlaybackPaused = false,
+                desiredPausedCommand = false,
             )
         }
         resolveAndRecordVideoId(cleanId, existing)
@@ -939,13 +960,15 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun closePlayer() {
+        com.example.media.PlaybackForegroundService.stop(getApplication())
         _uiState.update {
             it.copy(
                 activeVideoId = null,
                 activeVideoSnapshot = null,
                 activeResumeAtSeconds = 0L,
                 isPlayerExpanded = false,
-                isPlaybackPaused = false,
+                isPlaybackPaused = true,
+                desiredPausedCommand = true,
                 isScreenLocked = false,
                 audioOnlyMode = false,
                 loopVideoEnabled = false,
@@ -1321,20 +1344,26 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun syncNativePlaybackPaused(paused: Boolean) {
-        if (_uiState.value.isPlaybackPaused != paused) {
-            _uiState.update { it.copy(isPlaybackPaused = paused) }
+        _uiState.update { state ->
+            val nextDesired = if (paused) true else state.desiredPausedCommand
+            if (state.isPlaybackPaused == paused && state.desiredPausedCommand == nextDesired) {
+                state
+            } else {
+                state.copy(
+                    isPlaybackPaused = paused,
+                    desiredPausedCommand = nextDesired,
+                )
+            }
         }
     }
 
     fun pausePlayback() {
-        if (!_uiState.value.isPlaybackPaused) {
-            _uiState.update {
-                it.copy(
-                    sleepTimerTriggerCount = it.sleepTimerTriggerCount + 1,
-                    desiredPausedCommand = true,
-                    isPlaybackPaused = true,
-                )
-            }
+        _uiState.update {
+            it.copy(
+                sleepTimerTriggerCount = it.sleepTimerTriggerCount + 1,
+                desiredPausedCommand = true,
+                isPlaybackPaused = true,
+            )
         }
     }
 
@@ -1442,7 +1471,13 @@ class PulsePlayViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun playNextFromQueue() {
         val next = _uiState.value.queueVideos.firstOrNull() ?: return
-        _uiState.update { it.copy(queueVideos = it.queueVideos.drop(1), isPlaybackPaused = false) }
+        _uiState.update {
+            it.copy(
+                queueVideos = it.queueVideos.drop(1),
+                isPlaybackPaused = false,
+                desiredPausedCommand = false,
+            )
+        }
         openVideo(next)
     }
 

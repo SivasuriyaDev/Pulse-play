@@ -170,6 +170,24 @@ object YouTubeWebSupport {
     private val destroyedWebViews: MutableSet<WebView> =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
 
+    @Volatile
+    private var cachedDefaultUserAgent: String? = null
+
+    /**
+     * Pre-warms Chromium's default User-Agent string and cookie manager on startup so
+     * the first video click does not pay cold-init latency.
+     */
+    fun warmUp(context: Context) {
+        runCatching {
+            if (cachedDefaultUserAgent == null) {
+                cachedDefaultUserAgent = WebSettings.getDefaultUserAgent(context.applicationContext)
+            }
+        }
+        runCatching {
+            CookieManager.getInstance()
+        }
+    }
+
     /**
      * Uses the device's genuine WebView User-Agent, disables offscreen pre-raster to save
      * memory, locks down file/geo/zoom access, and sets foreground renderer priority.
@@ -185,6 +203,9 @@ object YouTubeWebSupport {
             webView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         }
         webView.isHorizontalScrollBarEnabled = false
+        val resolvedUa = cachedDefaultUserAgent ?: runCatching {
+            WebSettings.getDefaultUserAgent(webView.context).also { cachedDefaultUserAgent = it }
+        }.getOrNull()
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -202,7 +223,9 @@ object YouTubeWebSupport {
             setGeolocationEnabled(false)
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            userAgentString = WebSettings.getDefaultUserAgent(webView.context)
+            if (!resolvedUa.isNullOrBlank()) {
+                userAgentString = resolvedUa
+            }
             offscreenPreRaster = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = false
@@ -230,7 +253,14 @@ object YouTubeWebSupport {
                 webView.removeJavascriptInterface(jsInterfaceName)
             }
             if (!rendererAlreadyDead) {
+                runCatching {
+                    webView.evaluateJavascript(
+                        "(function(){window.__pulseUserPaused=true;window.__pulseExplicitStop=true;window.__pulsePipMode=false;window.__pulseBackgroundPlay=false;if(window.__pulsePipResumeTimer){clearTimeout(window.__pulsePipResumeTimer);window.__pulsePipResumeTimer=null;}document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.muted=true;m.removeAttribute('src');m.load&&m.load();}catch(e){}});})();",
+                        null,
+                    )
+                }
                 webView.stopLoading()
+                webView.loadUrl("about:blank")
                 webView.onPause()
             }
             (webView.parent as? ViewGroup)?.removeView(webView)
@@ -350,8 +380,8 @@ object YouTubeWebSupport {
               var __origJsonParse = JSON.parse;
               JSON.parse = function() {
                 var res = __origJsonParse.apply(this, arguments);
-                if (window.__pulseAdBlockerEnabled && res && typeof res === 'object') {
-                  if (('adPlacements' in res) || ('playerAds' in res) || ('adSlots' in res) || ('playerResponse' in res)) {
+                if (window.__pulseAdBlockerEnabled && res && typeof res === 'object' && !Array.isArray(res)) {
+                  if (res.adPlacements !== undefined || res.playerAds !== undefined || res.adSlots !== undefined || (res.playerResponse && typeof res.playerResponse === 'object')) {
                     if (stripAdProps(res) && window.PulseWatchEvents && window.PulseWatchEvents.onAdBlocked) {
                       try { window.PulseWatchEvents.onAdBlocked(); } catch(e){}
                     }
@@ -378,18 +408,25 @@ object YouTubeWebSupport {
                         headers: { 'Content-Type': 'application/json' }
                       }));
                     }
-                    if (url.indexOf('/youtubei/v1/player') !== -1 || url.indexOf('/youtubei/v1/next') !== -1 || url.indexOf('/youtubei/v1/reel/') !== -1) {
+                    // Only inspect player/reel payloads (never multi-MB /next payloads which slow startup)
+                    if (url.indexOf('/youtubei/v1/player') !== -1 || url.indexOf('/youtubei/v1/reel/') !== -1) {
                       return __origFetch.apply(this, arguments).then(function(resp) {
                         try {
                           if (!resp || !resp.ok) return resp;
                           return resp.clone().text().then(function(txt) {
                             try {
+                              if (txt.indexOf('adPlacements') === -1 && txt.indexOf('playerAds') === -1 && txt.indexOf('adSlots') === -1) {
+                                return resp;
+                              }
                               var data = JSON.parse(txt);
-                              stripAdProps(data);
+                              if (!stripAdProps(data)) return resp;
+                              var cleanHeaders = new Headers(resp.headers);
+                              cleanHeaders.delete('content-encoding');
+                              cleanHeaders.delete('content-length');
                               return new Response(JSON.stringify(data), {
                                 status: resp.status,
                                 statusText: resp.statusText,
-                                headers: resp.headers
+                                headers: cleanHeaders
                               });
                             } catch(e) {
                               return resp;
@@ -485,7 +522,7 @@ object YouTubeWebSupport {
             ""
         }
         val pauseJs = if (pauseVideos) {
-            "window.__pulseUserPaused = true; document.querySelectorAll('video').forEach(function(v){ try { v.pause(); v.muted = true; } catch(e){} });"
+            "window.__pulseUserPaused = true; if (window.__pulsePipResumeTimer) { clearTimeout(window.__pulsePipResumeTimer); window.__pulsePipResumeTimer = null; } document.querySelectorAll('video,audio').forEach(function(v){ try { v.pause(); v.muted = true; } catch(e){} });"
         } else {
             ""
         }
@@ -988,7 +1025,6 @@ object YouTubeWebSupport {
             }
             $previewJs
             pulseSkipPlayerAd();
-            if (typeof pulseDismissAppUpsells === 'function') pulseDismissAppUpsells();
           }
           function pulseDismissAppUpsells() {
             try {
@@ -1072,40 +1108,42 @@ object YouTubeWebSupport {
                 hideUpsellNode(explicit[i]);
               }
 
-              // 2. Text-matched generic dialogs/overlays/bottom-sheets/buttons
+              // 2. Text-matched generic dialogs/overlays/bottom-sheets/buttons (textContent avoids layout reflow)
               var candidates = document.querySelectorAll(
                 'dialog, [role="dialog"], tp-yt-paper-dialog, ytm-dialog, c3-overlay, ytm-modal-with-title-and-button-renderer, ytm-bottom-sheet-renderer, ytm-popup-container > *, div.dialog-container, div.modal-container, .opened'
               );
               for (var j = 0; j < candidates.length; j++) {
                 var c = candidates[j];
-                if (isUpsellText(c.innerText || c.textContent || '')) {
+                if (isUpsellText(c.textContent || '')) {
                   hideUpsellNode(c);
                 }
               }
 
-              // 3. Fallback: scan 'Watch in YouTube app' CTA buttons/links and hide their modal card
-              var ctas = document.querySelectorAll('a, button');
-              for (var k = 0; k < ctas.length; k++) {
-                var btn = ctas[k];
-                var label = (btn.innerText || btn.textContent || '').trim().toLowerCase();
-                var href = (btn.getAttribute && btn.getAttribute('href') || '').toLowerCase();
-                if (label === 'watch in youtube app' ||
-                    label === 'open in youtube app' ||
-                    label === 'open youtube app' ||
-                    href.indexOf('intent://') === 0 ||
-                    href.indexOf('vnd.youtube') === 0) {
-                  var card = btn;
-                  for (var step = 0; card && card.parentElement && step < 7; step++) {
-                    var p = card.parentElement;
-                    if (SAFE_SKIP_TAGS[p.tagName] || p.id === 'player-container-id' || (p.querySelector && p.querySelector('video'))) break;
-                    var pText = (p.innerText || p.textContent || '');
-                    if (isUpsellText(pText) && p.offsetHeight > 120) {
-                      card = p;
-                    } else {
-                      break;
+              // 3. Fallback CTA scan only when a dialog/overlay/promo container actually exists
+              if (explicit.length > 0 || candidates.length > 0) {
+                var ctas = document.querySelectorAll('a, button');
+                for (var k = 0; k < ctas.length; k++) {
+                  var btn = ctas[k];
+                  var label = (btn.textContent || '').trim().toLowerCase();
+                  var href = (btn.getAttribute && btn.getAttribute('href') || '').toLowerCase();
+                  if (label === 'watch in youtube app' ||
+                      label === 'open in youtube app' ||
+                      label === 'open youtube app' ||
+                      href.indexOf('intent://') === 0 ||
+                      href.indexOf('vnd.youtube') === 0) {
+                    var card = btn;
+                    for (var step = 0; card && card.parentElement && step < 7; step++) {
+                      var p = card.parentElement;
+                      if (SAFE_SKIP_TAGS[p.tagName] || p.id === 'player-container-id' || (p.querySelector && p.querySelector('video'))) break;
+                      var pText = (p.textContent || '');
+                      if (isUpsellText(pText) && p.offsetHeight > 120) {
+                        card = p;
+                      } else {
+                        break;
+                      }
                     }
+                    hideUpsellNode(card);
                   }
-                  hideUpsellNode(card);
                 }
               }
 
@@ -1140,18 +1178,47 @@ object YouTubeWebSupport {
           $adSkipperJs
           applyCss();
           pulseDismissAppUpsells();
-          setTimeout(pulseDismissAppUpsells, 250);
-          setTimeout(pulseDismissAppUpsells, 900);
-          setTimeout(pulseDismissAppUpsells, 2000);
+          setTimeout(pulseDismissAppUpsells, 500);
+          setTimeout(pulseDismissAppUpsells, 1500);
           if (!window.__pulseUpsellObserver && typeof MutationObserver !== 'undefined') {
             window.__pulseUpsellObserver = true;
             var __upsellTimer = null;
-            var __upsellObs = new MutationObserver(function() {
+            var __upsellObs = new MutationObserver(function(mutations) {
               if (__upsellTimer) return;
+              var hasCandidate = false;
+              for (var m = 0; m < mutations.length; m++) {
+                var added = mutations[m].addedNodes;
+                if (!added || added.length === 0) continue;
+                for (var n = 0; n < added.length; n++) {
+                  var node = added[n];
+                  if (node && node.nodeType === 1) {
+                    var tag = (node.tagName || '').toLowerCase();
+                    var cls = (typeof node.className === 'string') ? node.className.toLowerCase() : '';
+                    if (tag.indexOf('dialog') !== -1 ||
+                        tag.indexOf('upsell') !== -1 ||
+                        tag.indexOf('promo') !== -1 ||
+                        tag.indexOf('overlay') !== -1 ||
+                        tag.indexOf('popup') !== -1 ||
+                        tag.indexOf('sheet') !== -1 ||
+                        tag.indexOf('modal') !== -1 ||
+                        cls.indexOf('dialog') !== -1 ||
+                        cls.indexOf('upsell') !== -1 ||
+                        cls.indexOf('modal') !== -1 ||
+                        cls.indexOf('overlay') !== -1 ||
+                        cls.indexOf('popup') !== -1 ||
+                        (node.getAttribute && node.getAttribute('role') === 'dialog')) {
+                      hasCandidate = true;
+                      break;
+                    }
+                  }
+                }
+                if (hasCandidate) break;
+              }
+              if (!hasCandidate) return;
               __upsellTimer = setTimeout(function() {
                 __upsellTimer = null;
                 pulseDismissAppUpsells();
-              }, 150);
+              }, 350);
             });
             var __obsTarget = document.body || document.documentElement;
             if (__obsTarget) {
@@ -1164,8 +1231,7 @@ object YouTubeWebSupport {
             window.addEventListener('yt-navigate-finish', function() {
               applyCss();
               pulseDismissAppUpsells();
-              setTimeout(pulseDismissAppUpsells, 300);
-              setTimeout(pulseDismissAppUpsells, 1000);
+              setTimeout(pulseDismissAppUpsells, 500);
             });
           }
           if (!window.__pulseVisibilityHook) {
@@ -1194,6 +1260,7 @@ object YouTubeWebSupport {
               };
               var blockHidden = function(e) {
                 if (window.__pulseBackgroundPlay || window.__pulsePipMode) {
+                  window.__pulseLastVisibilityBlockMs = Date.now();
                   e.stopImmediatePropagation();
                 }
               };
